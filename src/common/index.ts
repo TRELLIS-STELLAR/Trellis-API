@@ -10,6 +10,16 @@ export {
   RateLimitException,
 } from "./errors/app.exception";
 export type { ErrorResponse } from "./errors/app.exception";
+export {
+  PROBLEM_DETAILS_REGISTRY,
+  getProblemDetails,
+  toProblemDetails,
+  isProblemDetailsErrorCode,
+} from "./errors/problem-details.registry";
+export type {
+  ProblemDetailsDefinition,
+  ProblemDetailsDocument,
+} from "./errors/problem-details.registry";
 
 // Guards
 export { RolesGuard } from "./guard/roles.guard";

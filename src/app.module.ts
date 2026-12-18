@@ -182,6 +182,7 @@ import { KycGuard } from "./common/guard/kyc.guard";
 import { ImpersonationGuard } from "./core/auth/guards/impersonation.guard";
 import { StrategyAuthGuard } from "./core/auth/guards/strategy-auth.guard";
 import { GlobalExceptionFilter } from "./common/filters/global-exception.filter";
+import { ProblemDetailsModule } from "./common/errors/problem-details.module";
 import { SubmissionVerifierService } from "./blockchain/oracle/submission-verifier.service";
 import { SearchModule } from "./search/search.module";
 import { SearchRecord } from "./search/entities/search-record.entity";
@@ -337,6 +338,8 @@ import { DomainModulesModule } from "./domains/domain-modules.module";
     AbuseDetectionModule,
     AccessibilityModule,
     ReleaseModule,
+    // Stable problem-details error registry + filter wiring (issue #619)
+    ProblemDetailsModule,
   ],
 
   controllers: [AppController, QuotaAdminController, ErrorCatalogController],
