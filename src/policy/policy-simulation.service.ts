@@ -5,13 +5,17 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from "@nestjs/common";
+import { timingSafeEqual } from "crypto";
 import { EventEmitter2 } from "@nestjs/event-emitter";
 import {
   CommitPolicyChangeDto,
   SimulatePolicyChangeDto,
 } from "./dto/policy-simulation.dto";
 import {
+  canonicalizeValue,
+  computeCommitToken,
   computeDigest,
   defaultDomainPolicies,
   defaultSimulationSnapshot,
@@ -46,6 +50,17 @@ export const POLICY_SIMULATION_EVENTS = {
   COMMIT_BLOCKED: "policy.simulation.commit_blocked",
   ROLLED_BACK: "policy.simulation.rolled_back",
 } as const;
+
+const DEFAULT_SNAPSHOT_MAX_ATTEMPTS = 2;
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) {
+    return false;
+  }
+  return timingSafeEqual(bufA, bufB);
+}
 
 @Injectable()
 export class PolicySimulationService {
@@ -150,6 +165,22 @@ export class PolicySimulationService {
     dto: CommitPolicyChangeDto & { domain: D },
     actorId = "anonymous",
   ): Promise<PolicySimulationPreviewResult<D>> {
+    // Reject caller-supplied baseline overrides that diverge from active state so
+    // commits cannot forge a rollback snapshot or bypass diff detection.
+    if (dto.currentPolicy !== undefined) {
+      const active = this.getActivePolicy(dto.domain);
+      const merged = { ...active, ...dto.currentPolicy };
+      if (canonicalizeValue(merged) !== canonicalizeValue(active)) {
+        this.totalBlockedCommits++;
+        throw new BadRequestException({
+          error: "POLICY_BASELINE_DRIFT",
+          message:
+            "Supplied currentPolicy does not match the active policy for this domain. Omit currentPolicy or re-run preview against the active baseline.",
+          domain: dto.domain,
+        });
+      }
+    }
+
     const preview = await this.preview(dto, actorId);
 
     if (preview.validationErrors.length > 0) {
@@ -180,7 +211,11 @@ export class PolicySimulationService {
     }
 
     if (preview.requiresCommitToken) {
-      if (!dto.commitToken || dto.commitToken.trim() !== preview.commitToken) {
+      const providedToken = dto.commitToken?.trim() ?? "";
+      if (
+        !providedToken ||
+        !timingSafeStringEqual(providedToken, preview.commitToken)
+      ) {
         this.totalBlockedCommits++;
         this.emitBlockedCommit(
           preview,
@@ -210,6 +245,10 @@ export class PolicySimulationService {
   /**
    * Commits a simulated policy change after verifying safety preconditions and
    * records a rollback snapshot in the commit audit history.
+   *
+   * Retrying an identical commit (same domain, previewDigest, actorId, and
+   * reason) while that commit is still the latest active commit on the domain
+   * returns the existing record idempotently instead of creating a duplicate.
    */
   async commitPolicyChange<D extends PolicyDomain = PolicyDomain>(
     dto: CommitPolicyChangeDto & { domain: D },
@@ -222,6 +261,51 @@ export class PolicySimulationService {
       throw new BadRequestException(
         "A valid audit reason (at least 3 characters) is required to commit a policy change.",
       );
+    }
+
+    const trimmedReason = dto.reason.trim();
+    const latestActive = this.findLatestActiveCommit(dto.domain);
+
+    if (
+      latestActive &&
+      dto.commitToken &&
+      dto.currentPolicy === undefined &&
+      latestActive.actorId === actorId &&
+      latestActive.reason === trimmedReason
+    ) {
+      const providedToken = dto.commitToken.trim();
+      const asOf = dto.asOf ?? new Date().toISOString();
+      const snapshot = await this.resolveSnapshot(
+        dto.domain,
+        asOf,
+        dto.snapshot,
+      );
+      const candidateToken = computeCommitToken<D>(
+        dto.domain,
+        latestActive.previousPolicy as DomainPolicyMap[D],
+        latestActive.appliedPolicy as DomainPolicyMap[D],
+        snapshot.version,
+      );
+      if (timingSafeStringEqual(providedToken, candidateToken)) {
+        const replayPreview = simulatePolicyChange<D>({
+          domain: dto.domain,
+          currentPolicy: latestActive.previousPolicy as Partial<
+            DomainPolicyMap[D]
+          >,
+          proposedPolicy: dto.proposedPolicy as Partial<DomainPolicyMap[D]>,
+          snapshot,
+          asOf,
+          maxSnapshotAgeSeconds: dto.maxSnapshotAgeSeconds,
+        });
+        if (replayPreview.digest === latestActive.previewDigest) {
+          return {
+            commit: structuredClone(
+              latestActive,
+            ) as unknown as PolicyCommitRecord<D>,
+            preview: replayPreview,
+          };
+        }
+      }
     }
 
     const preview = await this.assertProceedable(dto, actorId);
@@ -308,6 +392,17 @@ export class PolicySimulationService {
     }
 
     const domain = record.domain;
+    const latestActive = this.findLatestActiveCommit(domain);
+    if (latestActive && latestActive.commitId !== commitId) {
+      throw new BadRequestException({
+        error: "POLICY_ROLLBACK_OUT_OF_ORDER",
+        message: `Cannot roll back commit '${commitId}' because newer active commit '${latestActive.commitId}' exists for domain '${domain}'. Roll back commits in LIFO order to avoid clobbering newer policy changes.`,
+        domain,
+        requestedCommitId: commitId,
+        blockingCommitId: latestActive.commitId,
+      });
+    }
+
     (this.activePolicies as Record<PolicyDomain, unknown>)[domain] =
       structuredClone(record.previousPolicy);
 
@@ -388,6 +483,19 @@ export class PolicySimulationService {
     };
   }
 
+  private findLatestActiveCommit(
+    domain: PolicyDomain,
+  ): PolicyCommitRecord | undefined {
+    const records = Array.from(this.commitHistory.values());
+    for (let i = records.length - 1; i >= 0; i--) {
+      const record = records[i];
+      if (record.domain === domain && record.rollbackAvailable && !record.rolledBackAt) {
+        return record;
+      }
+    }
+    return undefined;
+  }
+
   private async resolveSnapshot(
     domain: PolicyDomain,
     asOf: string,
@@ -397,15 +505,36 @@ export class PolicySimulationService {
       return explicitSnapshot;
     }
     if (this.populationProvider) {
-      try {
-        return await this.populationProvider.loadSnapshot(domain, asOf);
-      } catch (err) {
-        this.logger.warn(
-          `Population provider failed for domain=${domain}, falling back to default snapshot: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
+      let lastError: unknown;
+      for (let attempt = 1; attempt <= DEFAULT_SNAPSHOT_MAX_ATTEMPTS; attempt++) {
+        try {
+          return await this.populationProvider.loadSnapshot(domain, asOf);
+        } catch (err) {
+          lastError = err;
+          if (
+            typeof err === "object" &&
+            err !== null &&
+            (err as { retryable?: boolean }).retryable === false
+          ) {
+            break;
+          }
+          this.logger.warn(
+            `Population provider attempt ${attempt}/${DEFAULT_SNAPSHOT_MAX_ATTEMPTS} failed for domain=${domain}: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
       }
+      // Fail closed: never substitute a synthetic default snapshot when a real
+      // population provider fails, as doing so would mask affected records and
+      // allow unsafe commits during an outage.
+      throw new ServiceUnavailableException({
+        error: "POLICY_SNAPSHOT_UNAVAILABLE",
+        message: `Unable to load population snapshot for domain '${domain}'. Simulation cannot proceed safely without authoritative data.`,
+        domain,
+        retryable: true,
+        cause: lastError instanceof Error ? lastError.message : String(lastError),
+      });
     }
     return defaultSimulationSnapshot(asOf);
   }

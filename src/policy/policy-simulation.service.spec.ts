@@ -303,4 +303,148 @@ describe("PolicySimulationService & PolicyController", () => {
     expect(first.commitToken).toBe(second.commitToken);
     expect(first.digest).toBe(second.digest);
   });
+
+  it("retries transient population provider failures and fails closed when unavailable", async () => {
+    let calls = 0;
+    const flakyProvider = {
+      loadSnapshot: jest.fn(async (_domain: string, asOf: string) => {
+        calls++;
+        if (calls === 1) {
+          throw new Error("transient DB timeout");
+        }
+        return {
+          version: "snap-recovered-v1",
+          observedAt: asOf,
+          users: [],
+          pendingTrades: [],
+        };
+      }),
+    };
+
+    const recoveredService = new PolicySimulationService(
+      new PolicyService(),
+      flakyProvider,
+    );
+    const preview = await recoveredService.preview({
+      domain: "trading",
+      proposedPolicy: { maxOrderAmount: 90_000 },
+      asOf: fixedAsOf,
+    });
+    expect(calls).toBe(2);
+    expect(preview.snapshotVersion).toBe("snap-recovered-v1");
+
+    const deadProvider = {
+      loadSnapshot: jest.fn(async () => {
+        throw new Error("database unreachable");
+      }),
+    };
+    const failClosedService = new PolicySimulationService(
+      new PolicyService(),
+      deadProvider,
+    );
+    await expect(
+      failClosedService.preview({
+        domain: "trading",
+        proposedPolicy: { maxOrderAmount: 90_000 },
+        asOf: fixedAsOf,
+      }),
+    ).rejects.toThrow(/Unable to load population snapshot/);
+  });
+
+  it("blocks out-of-order rollbacks, blocks baseline drift on commit, and handles idempotent retries", async () => {
+    const { controller } = createService();
+
+    const p1 = await controller.preview(
+      {
+        domain: "defi_adapters",
+        proposedPolicy: { maxSlippageBps: 80 },
+        asOf: fixedAsOf,
+      },
+      { user: { id: "maint-1" } },
+    );
+
+    const c1 = await controller.commit(
+      {
+        domain: "defi_adapters",
+        proposedPolicy: { maxSlippageBps: 80 },
+        reason: "First tightening pass",
+        commitToken: p1.commitToken,
+        asOf: fixedAsOf,
+      },
+      { user: { id: "maint-1" } },
+    );
+
+    // Exact retry returns the existing commit without duplicating history
+    const c1Retry = await controller.commit(
+      {
+        domain: "defi_adapters",
+        proposedPolicy: { maxSlippageBps: 80 },
+        reason: "First tightening pass",
+        commitToken: p1.commitToken,
+        asOf: fixedAsOf,
+      },
+      { user: { id: "maint-1" } },
+    );
+    expect(c1Retry.commit.commitId).toBe(c1.commit.commitId);
+    expect(controller.getHistory("defi_adapters").count).toBe(1);
+
+    // Forged/stale currentPolicy override is rejected on commit
+    await expect(
+      controller.commit(
+        {
+          domain: "defi_adapters",
+          currentPolicy: { maxSlippageBps: 500 },
+          proposedPolicy: { maxSlippageBps: 60 },
+          reason: "Attempt with stale baseline",
+          asOf: fixedAsOf,
+        },
+        { user: { id: "maint-1" } },
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    // Commit a second change and ensure rolling back c1 out-of-order is rejected
+    const p2 = await controller.preview(
+      {
+        domain: "defi_adapters",
+        proposedPolicy: { emergencyExitOnly: true },
+        asOf: fixedAsOf,
+      },
+      { user: { id: "maint-1" } },
+    );
+    const c2 = await controller.commit(
+      {
+        domain: "defi_adapters",
+        proposedPolicy: { emergencyExitOnly: true },
+        reason: "Second emergency pause",
+        commitToken: p2.commitToken,
+        asOf: fixedAsOf,
+      },
+      { user: { id: "maint-1" } },
+    );
+
+    expect(() =>
+      controller.rollback(c1.commit.commitId, { reason: "Out of order revert" }),
+    ).toThrow(BadRequestException);
+
+    // LIFO rollback succeeds cleanly
+    controller.rollback(c2.commit.commitId, { reason: "Revert latest first" });
+    controller.rollback(c1.commit.commitId, { reason: "Then revert earlier" });
+    expect(controller.getActivePolicies().defi_adapters.maxSlippageBps).toBe(100);
+    expect(controller.getActivePolicies().defi_adapters.emergencyExitOnly).toBe(false);
+  });
+
+  it("flags snapshots excessively in the future as stale", () => {
+    const preview = simulatePolicyChange({
+      domain: "trading",
+      proposedPolicy: { maxOrderAmount: 80_000 },
+      snapshot: {
+        version: "snap-future-1",
+        observedAt: "2026-10-17T01:00:00.000Z", // 3600s ahead of asOf
+        users: [],
+      },
+      asOf: fixedAsOf,
+    });
+    expect(preview.affectedSummary.completeness).toBe("stale_snapshot");
+    expect(preview.status).toBe("high_impact_review_required");
+  });
 });

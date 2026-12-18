@@ -290,17 +290,14 @@ export class FileValidationService {
       buffer[2] === 0x46 &&
       buffer[3] === 0x46
     ) {
-      // RIFF container - check for WEBP
-      if (
-        buffer.length > 12 &&
-        buffer[8] === 0x57 &&
-        buffer[9] === 0x45 &&
-        buffer[10] === 0x42 &&
-        buffer[11] === 0x50
-      ) {
-        return "image/webp";
+      // RIFF container - distinguish WEBP, WAVE, and AVI accurately
+      if (buffer.length >= 12) {
+        const format = buffer.toString("ascii", 8, 12);
+        if (format === "WEBP") return "image/webp";
+        if (format === "WAVE") return "audio/wav";
+        if (format === "AVI ") return "video/x-msvideo";
       }
-      return "video/webm"; // Could be audio/webm too, but close enough
+      return null;
     }
     if (buffer[0] === 0x25 && buffer[1] === 0x50 && buffer[2] === 0x44) {
       return "application/pdf";

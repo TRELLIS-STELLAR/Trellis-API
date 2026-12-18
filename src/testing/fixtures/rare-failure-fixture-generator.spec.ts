@@ -14,6 +14,9 @@ import {
   retryableFixtures,
   operatorInterventionFixtures,
   authFailureFixtures,
+  computeBackoffScheduleMs,
+  validateRareFailureDataset,
+  normalizeSeed,
   RareFailureScenario,
 } from './rare-failure-fixture-generator';
 
@@ -26,6 +29,7 @@ const ALL_SCENARIOS: RareFailureScenario[] = [
   'ORACLE_SIGNATURE_MISMATCH',
   'RETRY_BUDGET_EXCEEDED',
   'AUTHORIZATION_TOKEN_REVOKED_MID_FLIGHT',
+  'CROSS_TENANT_ACCESS_DENIED',
 ];
 
 describe('generateRareFailureFixtures (#570)', () => {
@@ -225,5 +229,54 @@ describe('generateRareFailureFixtures (#570)', () => {
     const ids = Object.values(dataset.fixtures).map((f) => f.errorPayload.correlationId);
     const unique = new Set(ids);
     expect(unique.size).toBe(ids.length);
+  });
+
+  it('avoids string seed collisions for anagrams and rejects non-finite seeds', () => {
+    expect(normalizeSeed('ab')).not.toBe(normalizeSeed('ba'));
+    expect(() => normalizeSeed(Number.NaN)).toThrow(RangeError);
+  });
+
+  it('rejects unknown scenario names and non-array scenarios explicitly', () => {
+    expect(() =>
+      generateRareFailureFixtures({
+        seed: 42,
+        scenarios: ['NON_EXISTENT_SCENARIO' as RareFailureScenario],
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      generateRareFailureFixtures({
+        seed: 42,
+        scenarios: 'NONCE_EXHAUSTION' as unknown as RareFailureScenario[],
+      }),
+    ).toThrow(TypeError);
+  });
+
+  it('includes CROSS_TENANT_ACCESS_DENIED (403) in authFailureFixtures', () => {
+    const dataset = generateRareFailureFixtures({ seed: 42 });
+    const authFails = authFailureFixtures(dataset);
+    expect(authFails.map((f) => f.scenario)).toContain('CROSS_TENANT_ACCESS_DENIED');
+    expect(dataset.fixtures.CROSS_TENANT_ACCESS_DENIED.httpStatus).toBe(403);
+    expect(dataset.fixtures.CROSS_TENANT_ACCESS_DENIED.retryable).toBe(false);
+  });
+
+  it('computes bounded retry schedules respecting retryAfterMs and non-retryable fixtures', () => {
+    const dataset = generateRareFailureFixtures({ seed: 42 });
+    const rateLimited = dataset.fixtures.STELLAR_RPC_RATE_LIMITED;
+    const schedule = computeBackoffScheduleMs(rateLimited, 3, 500);
+    expect(schedule).toEqual([10_000, 10_000, 10_000]);
+
+    const timeout = dataset.fixtures.TRANSIENT_NETWORK_TIMEOUT;
+    expect(computeBackoffScheduleMs(timeout, 4, 2_000)).toEqual([2_000, 4_000, 8_000, 16_000]);
+
+    expect(computeBackoffScheduleMs(dataset.fixtures.NONCE_EXHAUSTION, 3)).toEqual([]);
+  });
+
+  it('validates generated datasets and flags invariant violations', () => {
+    const dataset = generateRareFailureFixtures({ seed: 42 });
+    expect(validateRareFailureDataset(dataset)).toEqual([]);
+
+    dataset.fixtures.NONCE_EXHAUSTION.maxBackoffMs = 500;
+    const violations = validateRareFailureDataset(dataset);
+    expect(violations.some((v) => v.includes('NONCE_EXHAUSTION'))).toBe(true);
   });
 });

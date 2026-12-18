@@ -342,6 +342,9 @@ const EXECUTABLE_EXTENSIONS = new Set([
   "wsf",
   "wsh",
   "ps1",
+  "ps2",
+  "psc1",
+  "psc2",
   "psm1",
   "sh",
   "bash",
@@ -350,6 +353,12 @@ const EXECUTABLE_EXTENSIONS = new Set([
   "sct",
   "hta",
   "cpl",
+  "msp",
+  "mst",
+  "gadget",
+  "lnk",
+  "chm",
+  "swf",
   "jar",
   "apk",
   "app",
@@ -357,6 +366,10 @@ const EXECUTABLE_EXTENSIONS = new Set([
   "htm",
   "xhtml",
   "svg",
+  "svgz",
+  "xml",
+  "xsl",
+  "xslt",
   "php",
   "phtml",
   "asp",
@@ -373,12 +386,41 @@ function matchesSignature(buffer: Buffer, signature: Signature[]): boolean {
   });
 }
 
+const BIDI_AND_CONTROL_RE =
+  /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\\/]/;
+
 function isPlainText(buffer: Buffer): boolean {
-  if (buffer.includes(0)) return false;
+  for (let i = 0; i < buffer.length; i++) {
+    const byte = buffer[i];
+    // Reject NUL, DEL, and non-whitespace C0 control bytes (allow \t, \n, \r).
+    if (
+      byte <= 0x08 ||
+      byte === 0x0b ||
+      byte === 0x0c ||
+      (byte >= 0x0e && byte <= 0x1f) ||
+      byte === 0x7f
+    ) {
+      return false;
+    }
+  }
   // Round-tripping detects invalid UTF-8 (replacement characters appear).
   const text = buffer.toString("utf8");
   return (
     !text.includes("�") && Buffer.byteLength(text, "utf8") === buffer.length
+  );
+}
+
+function hasActiveMarkupSignature(buffer: Buffer): boolean {
+  const head = buffer
+    .toString("utf8", 0, Math.min(buffer.length, 512))
+    .replace(/^\uFEFF/, "")
+    .trimStart()
+    .toLowerCase();
+  return (
+    head.startsWith("<!doctype html") ||
+    head.startsWith("<html") ||
+    head.startsWith("<svg") ||
+    head.startsWith("<?xml")
   );
 }
 
@@ -399,11 +441,12 @@ export function checkFileTypeAllowList(
       errors: ["File must have an allow-listed extension"],
     };
   }
-  if (/[\u0000-\u001f\\/]/.test(name)) {
-    errors.push("File name contains control or path characters");
+  if (BIDI_AND_CONTROL_RE.test(name)) {
+    errors.push("File name contains control, BiDi, or path characters");
   }
   const hidden = parts
     .slice(1, -1)
+    .map((part) => part.trim())
     .find((part) => EXECUTABLE_EXTENSIONS.has(part));
   if (hidden) {
     errors.push(`File name hides an executable extension (.${hidden})`);
@@ -446,6 +489,7 @@ export function checkFileTypeAllowList(
           matchesSignature(file.buffer!, signature),
         )
       : isPlainText(file.buffer!) &&
+        !hasActiveMarkupSignature(file.buffer!) &&
         (candidate.id !== "json" || isJson(file.buffer!)),
   );
   if (!entry) {

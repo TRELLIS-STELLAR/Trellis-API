@@ -31,7 +31,8 @@ export type RareFailureScenario =
   | 'IDEMPOTENCY_KEY_COLLISION'
   | 'ORACLE_SIGNATURE_MISMATCH'
   | 'RETRY_BUDGET_EXCEEDED'
-  | 'AUTHORIZATION_TOKEN_REVOKED_MID_FLIGHT';
+  | 'AUTHORIZATION_TOKEN_REVOKED_MID_FLIGHT'
+  | 'CROSS_TENANT_ACCESS_DENIED';
 
 export type RecoveryStrategy =
   | 'EXPONENTIAL_BACKOFF_RETRY'
@@ -107,7 +108,33 @@ const ALL_SCENARIOS: RareFailureScenario[] = [
   'ORACLE_SIGNATURE_MISMATCH',
   'RETRY_BUDGET_EXCEEDED',
   'AUTHORIZATION_TOKEN_REVOKED_MID_FLIGHT',
+  'CROSS_TENANT_ACCESS_DENIED',
 ];
+
+const UUID_V4_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const HEX_64_RE = /^[0-9a-f]{64}$/i;
+const SECRET_LEAK_RE = /(?:sk_live|whsec_|-----BEGIN|password=|secret=)/i;
+
+/**
+ * Normalizes a numeric or string seed into an unsigned 32-bit integer using a
+ * rolling hash so anagrams (e.g. "ab" vs "ba") do not collide.
+ */
+export function normalizeSeed(seed?: number | string): number {
+  if (seed === undefined) return 42;
+  if (typeof seed === 'number') {
+    if (!Number.isFinite(seed)) {
+      throw new RangeError('Fixture generator seed must be a finite number or string');
+    }
+    return seed >>> 0;
+  }
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
 
 // ─── Scenario-specific builders ───────────────────────────────────────────────
 
@@ -344,6 +371,33 @@ function buildAuthTokenRevokedMidFlight(rng: SeededRandom): RareFailureFixture {
   };
 }
 
+function buildCrossTenantAccessDenied(rng: SeededRandom): RareFailureFixture {
+  return {
+    scenario: 'CROSS_TENANT_ACCESS_DENIED',
+    description:
+      'An authenticated caller attempted to mutate a resource belonging to another tenant. ' +
+      'The request must fail closed with HTTP 403 without leaking resource existence or internal state.',
+    selfRecoverable: false,
+    recoveryStrategy: 'ROLLBACK_AND_ALERT',
+    httpStatus: 403,
+    retryable: false,
+    maxBackoffMs: 0,
+    request: {
+      method: 'DELETE',
+      path: '/api/v1/webhooks/subscriptions/redacted',
+      authHeader: `Bearer ${rng.hex(32)}`,
+      idempotencyKey: rng.uuid(),
+      bodyHash: rng.hex(64),
+    },
+    errorPayload: {
+      code: 'FORBIDDEN_TENANT_SCOPE',
+      message: 'You are not authorized to access this resource.',
+      correlationId: rng.uuid(),
+      occurredAt: new Date(1_700_000_000_000 + rng.nextInt(0, 86_400_000)).toISOString(),
+    },
+  };
+}
+
 // ─── Scenario dispatch table (O(1) lookup, avoids switch-case sprawl) ─────────
 
 type ScenarioBuilder = (rng: SeededRandom) => RareFailureFixture;
@@ -357,6 +411,7 @@ const SCENARIO_BUILDERS: Record<RareFailureScenario, ScenarioBuilder> = {
   ORACLE_SIGNATURE_MISMATCH: buildOracleSignatureMismatch,
   RETRY_BUDGET_EXCEEDED: buildRetryBudgetExceeded,
   AUTHORIZATION_TOKEN_REVOKED_MID_FLIGHT: buildAuthTokenRevokedMidFlight,
+  CROSS_TENANT_ACCESS_DENIED: buildCrossTenantAccessDenied,
 };
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -370,16 +425,22 @@ const SCENARIO_BUILDERS: Record<RareFailureScenario, ScenarioBuilder> = {
 export function generateRareFailureFixtures(
   options: RareFailureGeneratorOptions = {},
 ): RareFailureDataset {
-  const seed =
-    typeof options.seed === 'number'
-      ? options.seed
-      : typeof options.seed === 'string'
-        ? options.seed.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0)
-        : 42;
+  const seed = normalizeSeed(options.seed);
+
+  if (options.scenarios !== undefined && !Array.isArray(options.scenarios)) {
+    throw new TypeError('options.scenarios must be an array of RareFailureScenario values');
+  }
+
+  const targetScenarios = options.scenarios ?? ALL_SCENARIOS;
+  for (const scenario of targetScenarios) {
+    if (!Object.prototype.hasOwnProperty.call(SCENARIO_BUILDERS, scenario)) {
+      throw new RangeError(
+        `Unknown rare-failure scenario '${String(scenario)}'. Valid scenarios: ${ALL_SCENARIOS.join(', ')}`,
+      );
+    }
+  }
 
   const rng = new SeededRandom(seed);
-  const targetScenarios = options.scenarios ?? ALL_SCENARIOS;
-
   const fixtures = {} as Record<RareFailureScenario, RareFailureFixture>;
 
   for (const scenario of targetScenarios) {
@@ -391,6 +452,77 @@ export function generateRareFailureFixtures(
     generatedAt: new Date(1_700_000_000_000).toISOString(),
     fixtures,
   };
+}
+
+/**
+ * Computes a deterministic exponential backoff delay schedule for a fixture.
+ * Non-retryable fixtures always return an empty schedule so callers never retry them.
+ */
+export function computeBackoffScheduleMs(
+  fixture: RareFailureFixture,
+  maxAttempts = 3,
+  baseDelayMs = 500,
+): number[] {
+  if (!fixture.retryable || fixture.maxBackoffMs <= 0) {
+    return [];
+  }
+  const attempts = Math.max(0, Math.floor(maxAttempts));
+  const floorMs = Math.max(0, fixture.errorPayload.retryAfterMs ?? 0);
+  const schedule: number[] = [];
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const exp = baseDelayMs * 2 ** (attempt - 1);
+    schedule.push(Math.min(Math.max(exp, floorMs), fixture.maxBackoffMs));
+  }
+  return schedule;
+}
+
+/**
+ * Validates all structural, retry, and redaction invariants on a generated dataset.
+ * Returns a list of violation messages (empty array means valid).
+ */
+export function validateRareFailureDataset(dataset: RareFailureDataset): string[] {
+  const errors: string[] = [];
+  const seenCorrelations = new Set<string>();
+
+  for (const [key, fixture] of Object.entries(dataset.fixtures) as [
+    string,
+    RareFailureFixture,
+  ][]) {
+    if (fixture.scenario !== key) {
+      errors.push(`Fixture key '${key}' does not match scenario '${fixture.scenario}'`);
+    }
+    if (!Number.isInteger(fixture.httpStatus) || fixture.httpStatus < 400 || fixture.httpStatus >= 600) {
+      errors.push(`${key}: invalid httpStatus ${fixture.httpStatus}`);
+    }
+    if (!fixture.retryable && fixture.maxBackoffMs !== 0) {
+      errors.push(`${key}: non-retryable fixture must have maxBackoffMs === 0`);
+    }
+    if (fixture.retryable && fixture.maxBackoffMs <= 0) {
+      errors.push(`${key}: retryable fixture must have maxBackoffMs > 0`);
+    }
+    if (!UUID_V4_RE.test(fixture.request.idempotencyKey)) {
+      errors.push(`${key}: request.idempotencyKey is not a valid UUIDv4`);
+    }
+    if (!HEX_64_RE.test(fixture.request.bodyHash)) {
+      errors.push(`${key}: request.bodyHash is not a 64-char hex digest`);
+    }
+    if (!UUID_V4_RE.test(fixture.errorPayload.correlationId)) {
+      errors.push(`${key}: errorPayload.correlationId is not a valid UUIDv4`);
+    } else if (seenCorrelations.has(fixture.errorPayload.correlationId)) {
+      errors.push(`${key}: duplicate correlationId '${fixture.errorPayload.correlationId}'`);
+    } else {
+      seenCorrelations.add(fixture.errorPayload.correlationId);
+    }
+    if (Number.isNaN(Date.parse(fixture.errorPayload.occurredAt))) {
+      errors.push(`${key}: errorPayload.occurredAt is not a valid ISO timestamp`);
+    }
+    if (SECRET_LEAK_RE.test(fixture.errorPayload.message)) {
+      errors.push(`${key}: errorPayload.message appears to leak sensitive material`);
+    }
+  }
+
+  return errors;
 }
 
 /**

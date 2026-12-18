@@ -21,7 +21,34 @@
  */
 
 const assert = require("assert");
+const fs = require("fs");
+const moduleApi = require("module");
 const path = require("path");
+const { fileURLToPath, pathToFileURL } = require("url");
+
+// Allow Node's native TypeScript stripping to resolve extensionless relative TS imports
+// (matching tsconfig.json moduleResolution without changing src/ import specifiers).
+if (typeof moduleApi.registerHooks === "function") {
+  moduleApi.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (
+        (specifier.startsWith("./") || specifier.startsWith("../")) &&
+        !/\.(?:ts|mts|cts|js|mjs|cjs|json)$/.test(specifier) &&
+        context.parentURL &&
+        context.parentURL.startsWith("file:")
+      ) {
+        const candidate = path.resolve(
+          path.dirname(fileURLToPath(context.parentURL)),
+          `${specifier}.ts`,
+        );
+        if (fs.existsSync(candidate)) {
+          return { url: pathToFileURL(candidate).href, shortCircuit: true };
+        }
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+}
 
 async function main() {
   console.log("===================================================================");
@@ -262,6 +289,24 @@ async function main() {
     for (const userId of res1.affectedSummary.affectedUserIds) {
       assert(userId.includes("..."), `Expected masked userId, got ${userId}`);
     }
+  });
+
+  // 8. Future clock-skew snapshot protection
+  await test("Invariant 8: Snapshots excessively in the future are flagged stale to prevent freshness bypass", () => {
+    const baseSnapshot = rules.defaultSimulationSnapshot("2026-10-17T01:00:00.000Z");
+    const futureRes = rules.simulatePolicyChange({
+      domain: "trading",
+      proposedPolicy: { maxOrderAmount: 80_000 },
+      snapshot: baseSnapshot,
+      asOf: fixedAsOf,
+    });
+    assert.strictEqual(futureRes.affectedSummary.completeness, "stale_snapshot");
+    assert.strictEqual(futureRes.status, "high_impact_review_required");
+    assert(
+      futureRes.rollbackConstraints.some(
+        (c) => c.code === "STALE_SNAPSHOT_BLOCKS_UNSAFE_COMMIT",
+      ),
+    );
   });
 
   console.log("\n===================================================================");

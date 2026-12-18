@@ -743,13 +743,20 @@ export function simulatePolicyChange<D extends PolicyDomain>(
   };
 }
 
+const MAX_FUTURE_CLOCK_SKEW_SECONDS = 60;
+
 function computeAgeSeconds(asOf: string, observedAt: string): number {
   const nowMs = Date.parse(asOf);
   const obsMs = Date.parse(observedAt);
   if (!Number.isFinite(nowMs) || !Number.isFinite(obsMs)) {
     return Number.POSITIVE_INFINITY;
   }
-  return Math.max(0, (nowMs - obsMs) / 1000);
+  const deltaSec = (nowMs - obsMs) / 1000;
+  // Treat snapshots far in the future as stale/untrusted rather than 0s old.
+  if (deltaSec < -MAX_FUTURE_CLOCK_SKEW_SECONDS) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return Math.max(0, deltaSec);
 }
 
 function computePolicyDiffs<D extends PolicyDomain>(

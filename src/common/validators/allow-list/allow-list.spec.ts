@@ -89,6 +89,10 @@ describe("DestinationAllowListService", () => {
     ["https://printer.local/", "DESTINATION_HOST_NOT_ALLOWED"],
     ["https://metadata.google.internal/", "DESTINATION_HOST_NOT_ALLOWED"],
     ["https://intranet/", "DESTINATION_HOST_NOT_ALLOWED"],
+    ["https://hooks.example.com\t/evil", "DESTINATION_INVALID"],
+    ["https://hooks.example.com/\r\nX-Injected: 1", "DESTINATION_INVALID"],
+    ["https://hooks.example.com\\@evil.com/", "DESTINATION_INVALID"],
+    ["https://[fe80::1%25eth0]/", "DESTINATION_INVALID"],
     ["not a url", "DESTINATION_INVALID"],
     ["", "DESTINATION_INVALID"],
   ])("rejects %s with %s", async (url, code) => {
@@ -262,9 +266,51 @@ describe("checkFileTypeAllowList", () => {
     ).toBe(false);
     expect(
       checkFileTypeAllowList({
+        originalname: "invoice.exe .pdf",
+        mimetype: "application/pdf",
+        buffer: pdf,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkFileTypeAllowList({
+        originalname: "report\u202Efdp.pdf",
+        mimetype: "application/pdf",
+        buffer: pdf,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkFileTypeAllowList({
+        originalname: "notes.xml.txt",
+        mimetype: "text/plain",
+        buffer: Buffer.from("plain text"),
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkFileTypeAllowList({
         originalname: "a.txt",
         mimetype: "text/plain",
         buffer: Buffer.from([0x41, 0x00, 0x42]),
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkFileTypeAllowList({
+        originalname: "a.txt",
+        mimetype: "text/plain",
+        buffer: Buffer.from([0x41, 0x07, 0x42]),
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkFileTypeAllowList({
+        originalname: "page.txt",
+        mimetype: "text/plain",
+        buffer: Buffer.from("<!DOCTYPE html><script>alert(1)</script>"),
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkFileTypeAllowList({
+        originalname: "icon.txt",
+        mimetype: "text/plain",
+        buffer: Buffer.from("<svg onload=alert(1)></svg>"),
       }).allowed,
     ).toBe(false);
   });

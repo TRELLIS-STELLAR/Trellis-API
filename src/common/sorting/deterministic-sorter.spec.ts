@@ -175,6 +175,73 @@ describe("DeterministicSorter", () => {
       expect(() => DeterministicSorter.decodeCursor("invalid-corrupted-cursor!#$")).toThrow(
         /Invalid or corrupted pagination cursor/,
       );
+      const nonArrayCursor = Buffer.from(JSON.stringify({ id: "x" })).toString("base64url");
+      expect(() => DeterministicSorter.decodeCursor(nonArrayCursor)).toThrow(
+        /Invalid or corrupted pagination cursor/,
+      );
+    });
+
+    it("should resume strictly after a deleted cursor anchor instead of resetting to page 1", () => {
+      const page1 = DeterministicSorter.paginate(records, {
+        limit: 2,
+        options: {
+          sortFields: [{ field: "status", isStatus: true }],
+          tieBreakerField: "id",
+        },
+      });
+      const anchorId = page1.items[page1.items.length - 1].id;
+      const withoutAnchor = records.filter((r) => r.id !== anchorId);
+
+      const page2 = DeterministicSorter.paginate(withoutAnchor, {
+        limit: 2,
+        cursor: page1.nextCursor!,
+        options: {
+          sortFields: [{ field: "status", isStatus: true }],
+          tieBreakerField: "id",
+        },
+      });
+
+      const page1Ids = page1.items.map((i) => i.id);
+      for (const item of page2.items) {
+        expect(page1Ids).not.toContain(item.id);
+      }
+      expect(page2.items.length).toBe(2);
+    });
+  });
+
+  describe("Case Normalization, Mixed Timestamps, and NaN Safety", () => {
+    it("should match status priority maps case-insensitively with whitespace trimming", () => {
+      const mixedCase: TestEventRecord[] = [
+        { id: "a", status: "completed", timestamp: "2026-10-18T10:00:00.000Z" },
+        { id: "b", status: "  critical ", timestamp: "2026-10-18T10:00:00.000Z" },
+        { id: "c", status: "Pending", timestamp: "2026-10-18T10:00:00.000Z" },
+      ];
+      const sorted = DeterministicSorter.sort(mixedCase, {
+        sortFields: [
+          {
+            field: "status",
+            isStatus: true,
+            statusPriorityMap: { critical: 1, pending: 2, completed: 3 },
+          },
+        ],
+      });
+      expect(sorted.map((r) => r.id)).toEqual(["b", "c", "a"]);
+    });
+
+    it("should order ISO timestamps with timezone offsets chronologically and handle NaN numbers stably", () => {
+      const tzRecords = [
+        { id: "later", status: "PENDING", timestamp: "2026-10-18T12:00:00Z", sequence: 1 },
+        { id: "earlier", status: "PENDING", timestamp: "2026-10-18T13:00:00+02:00", sequence: Number.NaN },
+      ];
+      const byTime = DeterministicSorter.sort(tzRecords, {
+        sortFields: [{ field: "timestamp", direction: "ASC" }],
+      });
+      expect(byTime.map((r) => r.id)).toEqual(["earlier", "later"]);
+
+      const bySeq = DeterministicSorter.sort(tzRecords, {
+        sortFields: [{ field: "sequence", direction: "ASC", nulls: "last" }],
+      });
+      expect(bySeq.map((r) => r.id)).toEqual(["later", "earlier"]);
     });
   });
 

@@ -132,4 +132,31 @@ describe("deterministic sorting for status and event lists", () => {
       ),
     ).toThrow(DeterministicSortValidationError);
   });
+
+  it("normalizes lowercase custom status priorities and guards non-finite severity", () => {
+    const sorted = sortStatusList(
+      [
+        { id: "s1", status: "  pending ", severity: Number.NaN, updatedAt: "2026-11-20T10:00:00Z" },
+        { id: "s2", status: "PENDING", severity: 1, updatedAt: "2026-11-20T10:00:00Z" },
+        { id: "s3", status: "critical", severity: 5, updatedAt: "2026-11-20T09:00:00Z" },
+      ],
+      { statusPriority: { critical: 1, pending: 2 } },
+    );
+
+    expect(sorted.map((item) => item.id)).toEqual(["s3", "s2", "s1"]);
+  });
+
+  it("supports mixed-status prioritization in sortEventList when enabled", () => {
+    const mixedEvents: EventListItem[] = [
+      { id: "e-ok", type: "SYNC", status: "COMPLETED", timestamp: "2026-11-20T12:00:00Z" },
+      { id: "e-crit", type: "ALERT", status: "critical", timestamp: "2026-11-20T09:00:00Z" },
+      { id: "e-pend", type: "RETRY", status: "PENDING", timestamp: "2026-11-20T11:00:00Z" },
+    ];
+
+    const prioritized = sortEventList(mixedEvents, { prioritizeByStatus: true });
+    expect(prioritized.map((e) => e.id)).toEqual(["e-crit", "e-pend", "e-ok"]);
+
+    const byTime = sortEventList(mixedEvents);
+    expect(byTime.map((e) => e.id)).toEqual(["e-ok", "e-pend", "e-crit"]);
+  });
 });
