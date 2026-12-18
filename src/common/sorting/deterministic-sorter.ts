@@ -75,13 +75,18 @@ function normalizeStatusKey(value: unknown): string {
   return String(value).trim().toUpperCase();
 }
 
-function normalizePriorityMap(priorityMap: StatusPriorityMap): StatusPriorityMap {
+function normalizePriorityMap(
+  priorityMap: StatusPriorityMap,
+): StatusPriorityMap {
   const normalized: StatusPriorityMap = {};
   for (const [key, value] of Object.entries(priorityMap)) {
     normalized[normalizeStatusKey(key)] = value;
   }
   return normalized;
 }
+
+const ISO_TIMESTAMP_RE =
+  /^(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(Z|[+-]\d{2}:?\d{2})?)?$/;
 
 function parseTimestampIfDate(value: unknown): number | null {
   if (value instanceof Date) {
@@ -90,8 +95,15 @@ function parseTimestampIfDate(value: unknown): number | null {
   }
   if (typeof value === "string") {
     // Only treat ISO-8601-like strings as timestamps so ordinary text isn't mis-parsed.
-    if (/^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(value)) {
-      const ms = Date.parse(value);
+    const match = ISO_TIMESTAMP_RE.exec(value);
+    if (match) {
+      const [, datePart, timePart, zonePart] = match;
+      // Interpret zone-less date-times as UTC so ordering never depends on the
+      // host timezone; plain calendar dates are already parsed as UTC.
+      const normalized = timePart
+        ? `${datePart}T${timePart}${zonePart ?? "Z"}`
+        : datePart;
+      const ms = Date.parse(normalized);
       return Number.isNaN(ms) ? null : ms;
     }
   }
@@ -106,7 +118,9 @@ function buildComparator<T extends Record<string, unknown>>(
   const tieBreakerDirection = options.tieBreakerDirection ?? "ASC";
   const normalizedMaps = sortConfigs.map((config) =>
     config.isStatus
-      ? normalizePriorityMap(config.statusPriorityMap ?? DEFAULT_STATUS_PRIORITY)
+      ? normalizePriorityMap(
+          config.statusPriorityMap ?? DEFAULT_STATUS_PRIORITY,
+        )
       : null,
   );
 
@@ -161,8 +175,10 @@ function buildComparator<T extends Record<string, unknown>>(
         continue;
       }
 
-      const isoTimeA = typeof valA === "string" ? parseTimestampIfDate(valA) : null;
-      const isoTimeB = typeof valB === "string" ? parseTimestampIfDate(valB) : null;
+      const isoTimeA =
+        typeof valA === "string" ? parseTimestampIfDate(valA) : null;
+      const isoTimeB =
+        typeof valB === "string" ? parseTimestampIfDate(valB) : null;
       if (isoTimeA !== null && isoTimeB !== null) {
         if (isoTimeA !== isoTimeB) {
           return dir === "ASC" ? isoTimeA - isoTimeB : isoTimeB - isoTimeA;
@@ -193,7 +209,10 @@ function buildComparator<T extends Record<string, unknown>>(
       }
 
       // Fallback deterministic string comparison for mixed/other scalar types
-      const fallbackCmp = compareDeterministicStrings(String(valA), String(valB));
+      const fallbackCmp = compareDeterministicStrings(
+        String(valA),
+        String(valB),
+      );
       if (fallbackCmp !== 0) {
         return dir === "ASC" ? fallbackCmp : -fallbackCmp;
       }
@@ -203,7 +222,12 @@ function buildComparator<T extends Record<string, unknown>>(
     const tieA = a[tieBreakerField];
     const tieB = b[tieBreakerField];
 
-    if (tieA !== undefined && tieA !== null && tieB !== undefined && tieB !== null) {
+    if (
+      tieA !== undefined &&
+      tieA !== null &&
+      tieB !== undefined &&
+      tieB !== null
+    ) {
       const tieCmp = compareDeterministicStrings(String(tieA), String(tieB));
       if (tieCmp !== 0) {
         return tieBreakerDirection === "ASC" ? tieCmp : -tieCmp;
@@ -262,9 +286,11 @@ export class DeterministicSorter {
 
   /**
    * Paginate a collection deterministically with cursor generation.
-   * When the cursor anchor record was deleted or changed status between page
-   * requests, resumes at the first item strictly after the cursor tuple rather
-   * than resetting to page 1.
+   * Resumes strictly after the cursor tuple (rather than looking up the anchor
+   * by id alone), so deleted anchors and anchors whose sort keys changed
+   * between page requests never rewind pagination to page 1. If a mutable sort
+   * key moves a record across the cursor boundary, clients should dedupe by id
+   * (standard at-least-once keyset pagination semantics).
    */
   static paginate<T extends Record<string, any>>(
     records: T[],
@@ -285,33 +311,24 @@ export class DeterministicSorter {
         throw new Error("Invalid or corrupted pagination cursor");
       }
 
-      const cursorTieValue = String(decoded[decoded.length - 1]);
-      const foundIdx = sorted.findIndex(
-        (item) => String(item[tieBreaker]) === cursorTieValue,
-      );
-      if (foundIdx !== -1) {
-        startIndex = foundIdx + 1;
-      } else {
-        // Build a synthetic anchor record from the cursor tuple so deleted or
-        // status-transitioned records never rewind pagination to index 0.
-        const anchor: Record<string, unknown> = {};
-        for (let i = 0; i < sortFields.length; i++) {
-          anchor[sortFields[i].field as string] = decoded[i];
-        }
-        anchor[tieBreaker as string] = decoded[decoded.length - 1];
-
-        const nextIdx = sorted.findIndex((item) => comparator(item, anchor as T) > 0);
-        startIndex = nextIdx === -1 ? sorted.length : nextIdx;
+      // Build a synthetic anchor from the cursor tuple and resume at the first
+      // item strictly greater under the active comparator.
+      const anchor: Record<string, unknown> = {};
+      for (let i = 0; i < sortFields.length; i++) {
+        anchor[sortFields[i].field as string] = decoded[i];
       }
+      anchor[tieBreaker as string] = decoded[decoded.length - 1];
+
+      const nextIdx = sorted.findIndex(
+        (item) => comparator(item, anchor as T) > 0,
+      );
+      startIndex = nextIdx === -1 ? sorted.length : nextIdx;
     }
 
     const items = sorted.slice(startIndex, startIndex + limit);
     const hasMore = startIndex + limit < sorted.length;
 
-    const cursorFields = [
-      ...sortFields.map((s) => s.field),
-      tieBreaker,
-    ];
+    const cursorFields = [...sortFields.map((s) => s.field), tieBreaker];
 
     const nextCursor =
       hasMore && items.length > 0

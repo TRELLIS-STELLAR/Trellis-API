@@ -44,7 +44,12 @@ async function main() {
   const events = [
     { id: "e-2", type: "SYNC", timestamp: "2026-11-20T10:00:00Z", sequence: 1 },
     { id: "e-1", type: "SYNC", timestamp: "2026-11-20T10:00:00Z", sequence: 1 },
-    { id: "e-3", type: "ALERT", timestamp: "2026-11-20T10:00:00Z", sequence: 2 },
+    {
+      id: "e-3",
+      type: "ALERT",
+      timestamp: "2026-11-20T10:00:00Z",
+      sequence: 2,
+    },
   ];
   const e1 = sortEventList(events);
   assert.deepEqual(
@@ -101,9 +106,24 @@ async function main() {
   // 6. Case-insensitive custom status priority & NaN severity safety
   const normalizedStatuses = sortStatusList(
     [
-      { id: "n-1", status: "  pending ", severity: Number.NaN, updatedAt: "2026-11-20T10:00:00Z" },
-      { id: "n-2", status: "PENDING", severity: 1, updatedAt: "2026-11-20T10:00:00Z" },
-      { id: "n-3", status: "critical", severity: 5, updatedAt: "2026-11-20T09:00:00Z" },
+      {
+        id: "n-1",
+        status: "  pending ",
+        severity: Number.NaN,
+        updatedAt: "2026-11-20T10:00:00Z",
+      },
+      {
+        id: "n-2",
+        status: "PENDING",
+        severity: 1,
+        updatedAt: "2026-11-20T10:00:00Z",
+      },
+      {
+        id: "n-3",
+        status: "critical",
+        severity: 5,
+        updatedAt: "2026-11-20T09:00:00Z",
+      },
     ],
     { statusPriority: { critical: 1, pending: 2 } },
   );
@@ -114,9 +134,24 @@ async function main() {
 
   // 7. Mixed-status event prioritization (opt-in)
   const mixedEvents = [
-    { id: "m-ok", type: "SYNC", status: "COMPLETED", timestamp: "2026-11-20T12:00:00Z" },
-    { id: "m-crit", type: "ALERT", status: "critical", timestamp: "2026-11-20T09:00:00Z" },
-    { id: "m-pend", type: "RETRY", status: "PENDING", timestamp: "2026-11-20T11:00:00Z" },
+    {
+      id: "m-ok",
+      type: "SYNC",
+      status: "COMPLETED",
+      timestamp: "2026-11-20T12:00:00Z",
+    },
+    {
+      id: "m-crit",
+      type: "ALERT",
+      status: "critical",
+      timestamp: "2026-11-20T09:00:00Z",
+    },
+    {
+      id: "m-pend",
+      type: "RETRY",
+      status: "PENDING",
+      timestamp: "2026-11-20T11:00:00Z",
+    },
   ];
   assert.deepEqual(
     sortEventList(mixedEvents, { prioritizeByStatus: true }).map((x) => x.id),
@@ -140,7 +175,10 @@ async function main() {
     sortFields: [{ field: "status", isStatus: true, direction: "ASC" }],
     tieBreakerField: "id",
   };
-  const page1 = DeterministicSorter.paginate(records, { limit: 2, options: sortOpts });
+  const page1 = DeterministicSorter.paginate(records, {
+    limit: 2,
+    options: sortOpts,
+  });
   assert.deepEqual(
     page1.items.map((r) => r.id),
     ["evt-2", "evt-3"],
@@ -156,14 +194,42 @@ async function main() {
     ["evt-5", "evt-1"],
   );
 
-  const nonArrayCursor = Buffer.from(JSON.stringify({ id: "x" })).toString("base64url");
-  assert.throws(() => DeterministicSorter.decodeCursor(nonArrayCursor), /Invalid or corrupted/);
+  const nonArrayCursor = Buffer.from(JSON.stringify({ id: "x" })).toString(
+    "base64url",
+  );
+  assert.throws(
+    () => DeterministicSorter.decodeCursor(nonArrayCursor),
+    /Invalid or corrupted/,
+  );
+
+  const movedAnchor = records.map((r) =>
+    r.id === "evt-3" ? { ...r, status: "FAILED" } : r,
+  );
+  const page2Moved = DeterministicSorter.paginate(movedAnchor, {
+    limit: 2,
+    cursor: page1.nextCursor,
+    options: sortOpts,
+  });
+  assert.deepEqual(
+    page2Moved.items.map((r) => r.id),
+    ["evt-5", "evt-1"],
+  );
 
   // 9. Mixed timezone ISO timestamp ordering & NaN safety
   const tzSorted = DeterministicSorter.sort(
     [
-      { id: "later", status: "PENDING", timestamp: "2026-10-18T12:00:00Z", seq: 1 },
-      { id: "earlier", status: "PENDING", timestamp: "2026-10-18T13:00:00+02:00", seq: Number.NaN },
+      {
+        id: "later",
+        status: "PENDING",
+        timestamp: "2026-10-18T12:00:00Z",
+        seq: 1,
+      },
+      {
+        id: "earlier",
+        status: "PENDING",
+        timestamp: "2026-10-18T13:00:00+02:00",
+        seq: Number.NaN,
+      },
     ],
     { sortFields: [{ field: "timestamp", direction: "ASC" }] },
   );
@@ -172,7 +238,9 @@ async function main() {
     ["earlier", "later"],
   );
 
-  console.log("PASS: deterministic status and event sorting passed all scenarios.");
+  console.log(
+    "PASS: deterministic status and event sorting passed all scenarios.",
+  );
 }
 
 main().catch((err) => {

@@ -289,7 +289,7 @@ export class PolicySimulationService {
       if (timingSafeStringEqual(providedToken, candidateToken)) {
         const replayPreview = simulatePolicyChange<D>({
           domain: dto.domain,
-          currentPolicy: latestActive.previousPolicy as Partial<
+          currentPolicy: latestActive.previousPolicy as unknown as Partial<
             DomainPolicyMap[D]
           >,
           proposedPolicy: dto.proposedPolicy as Partial<DomainPolicyMap[D]>,
@@ -378,7 +378,9 @@ export class PolicySimulationService {
   } {
     const record = this.commitHistory.get(commitId);
     if (!record) {
-      throw new NotFoundException(`Policy commit record '${commitId}' not found.`);
+      throw new NotFoundException(
+        `Policy commit record '${commitId}' not found.`,
+      );
     }
     if (!record.rollbackAvailable || record.rolledBackAt) {
       throw new BadRequestException(
@@ -489,7 +491,11 @@ export class PolicySimulationService {
     const records = Array.from(this.commitHistory.values());
     for (let i = records.length - 1; i >= 0; i--) {
       const record = records[i];
-      if (record.domain === domain && record.rollbackAvailable && !record.rolledBackAt) {
+      if (
+        record.domain === domain &&
+        record.rollbackAvailable &&
+        !record.rolledBackAt
+      ) {
         return record;
       }
     }
@@ -506,7 +512,11 @@ export class PolicySimulationService {
     }
     if (this.populationProvider) {
       let lastError: unknown;
-      for (let attempt = 1; attempt <= DEFAULT_SNAPSHOT_MAX_ATTEMPTS; attempt++) {
+      for (
+        let attempt = 1;
+        attempt <= DEFAULT_SNAPSHOT_MAX_ATTEMPTS;
+        attempt++
+      ) {
         try {
           return await this.populationProvider.loadSnapshot(domain, asOf);
         } catch (err) {
@@ -533,7 +543,8 @@ export class PolicySimulationService {
         message: `Unable to load population snapshot for domain '${domain}'. Simulation cannot proceed safely without authoritative data.`,
         domain,
         retryable: true,
-        cause: lastError instanceof Error ? lastError.message : String(lastError),
+        cause:
+          lastError instanceof Error ? lastError.message : String(lastError),
       });
     }
     return defaultSimulationSnapshot(asOf);

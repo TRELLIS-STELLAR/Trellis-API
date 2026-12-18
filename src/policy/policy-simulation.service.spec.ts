@@ -59,17 +59,15 @@ describe("PolicySimulationService & PolicyController", () => {
       pending_trade: 1,
       portfolio: 2,
     });
-    expect(
-      preview.expectedSideEffects.map((s) => s.code),
-    ).toEqual(
+    expect(preview.expectedSideEffects.map((s) => s.code)).toEqual(
       expect.arrayContaining([
         "PENDING_TRADES_REJECTED",
         "PORTFOLIO_ALLOCATIONS_INVALIDATED",
       ]),
     );
-    expect(
-      preview.rollbackConstraints.map((c) => c.code),
-    ).toContain("REJECTED_TRADES_REQUIRE_RESUBMISSION");
+    expect(preview.rollbackConstraints.map((c) => c.code)).toContain(
+      "REJECTED_TRADES_REQUIRE_RESUBMISSION",
+    );
     expect(emitted[0]?.event).toBe(POLICY_SIMULATION_EVENTS.PREVIEWED);
   });
 
@@ -89,17 +87,15 @@ describe("PolicySimulationService & PolicyController", () => {
     expect(preview.impactSeverity).toBe("critical");
     expect(preview.status).toBe("high_impact_review_required");
     expect(preview.requiresCommitToken).toBe(true);
-    expect(
-      preview.expectedSideEffects.map((s) => s.code),
-    ).toEqual(
+    expect(preview.expectedSideEffects.map((s) => s.code)).toEqual(
       expect.arrayContaining([
         "DEFI_EMERGENCY_UNWIND_TRIGGERED",
         "DEFI_LIQUIDATION_THRESHOLD_TIGHTENED",
       ]),
     );
-    expect(
-      preview.rollbackConstraints.map((c) => c.code),
-    ).toContain("IRREVERSIBLE_ONCHAIN_DEFI_EXIT");
+    expect(preview.rollbackConstraints.map((c) => c.code)).toContain(
+      "IRREVERSIBLE_ONCHAIN_DEFI_EXIT",
+    );
   });
 
   it("previews portfolio rebalancing policy changes and identifies concentration violations and rebalance waves", async () => {
@@ -114,18 +110,16 @@ describe("PolicySimulationService & PolicyController", () => {
       asOf: fixedAsOf,
     });
 
-    expect(preview.affectedSummary.affectedRecordCount).toBeGreaterThanOrEqual(2);
-    expect(
-      preview.expectedSideEffects.map((s) => s.code),
-    ).toEqual(
+    expect(preview.affectedSummary.affectedRecordCount).toBeGreaterThanOrEqual(
+      2,
+    );
+    expect(preview.expectedSideEffects.map((s) => s.code)).toEqual(
       expect.arrayContaining([
         "PORTFOLIO_ALLOCATIONS_INVALIDATED",
         "AUTO_REBALANCE_WAVE_TRIGGERED",
       ]),
     );
-    expect(
-      preview.rollbackConstraints.map((c) => c.code),
-    ).toEqual(
+    expect(preview.rollbackConstraints.map((c) => c.code)).toEqual(
       expect.arrayContaining([
         "PORTFOLIO_TARGETS_REQUIRE_VERSION_RESTORE",
         "IN_FLIGHT_QUEUE_DRAIN_REQUIRED",
@@ -146,17 +140,15 @@ describe("PolicySimulationService & PolicyController", () => {
     });
 
     expect(revokePreview.reversibility).toBe("irreversible");
-    expect(
-      revokePreview.expectedSideEffects.map((s) => s.code),
-    ).toEqual(
+    expect(revokePreview.expectedSideEffects.map((s) => s.code)).toEqual(
       expect.arrayContaining([
         "ACTIVE_SESSIONS_REVOKED",
         "MFA_STEP_UP_ENFORCED",
       ]),
     );
-    expect(
-      revokePreview.rollbackConstraints.map((c) => c.code),
-    ).toContain("IRREVERSIBLE_SESSION_REVOCATION");
+    expect(revokePreview.rollbackConstraints.map((c) => c.code)).toContain(
+      "IRREVERSIBLE_SESSION_REVOCATION",
+    );
 
     const adminLockoutPreview = await simulationService.preview({
       domain: "auth_access",
@@ -184,9 +176,7 @@ describe("PolicySimulationService & PolicyController", () => {
     });
 
     expect(preview.affectedSummary.affectedRecordCount).toBe(3);
-    expect(
-      preview.expectedSideEffects.map((s) => s.code),
-    ).toEqual(
+    expect(preview.expectedSideEffects.map((s) => s.code)).toEqual(
       expect.arrayContaining([
         "NOTIFICATION_PREFERENCES_OVERRIDDEN",
         "NOTIFICATION_DIGEST_REBATCHED",
@@ -423,14 +413,20 @@ describe("PolicySimulationService & PolicyController", () => {
     );
 
     expect(() =>
-      controller.rollback(c1.commit.commitId, { reason: "Out of order revert" }),
+      controller.rollback(c1.commit.commitId, {
+        reason: "Out of order revert",
+      }),
     ).toThrow(BadRequestException);
 
     // LIFO rollback succeeds cleanly
     controller.rollback(c2.commit.commitId, { reason: "Revert latest first" });
     controller.rollback(c1.commit.commitId, { reason: "Then revert earlier" });
-    expect(controller.getActivePolicies().defi_adapters.maxSlippageBps).toBe(100);
-    expect(controller.getActivePolicies().defi_adapters.emergencyExitOnly).toBe(false);
+    expect(controller.getActivePolicies().defi_adapters.maxSlippageBps).toBe(
+      100,
+    );
+    expect(controller.getActivePolicies().defi_adapters.emergencyExitOnly).toBe(
+      false,
+    );
   });
 
   it("flags snapshots excessively in the future as stale", () => {

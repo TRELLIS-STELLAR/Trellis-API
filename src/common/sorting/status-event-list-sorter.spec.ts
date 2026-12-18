@@ -18,17 +18,42 @@ describe("deterministic sorting for status and event lists", () => {
   ];
 
   const eventItems: EventListItem[] = [
-    { id: "evt-3", type: "DEPLOY", timestamp: "2026-11-20T10:00:00Z", sequence: 2 },
-    { id: "evt-1", type: "DEPLOY", timestamp: "2026-11-20T10:00:00Z", sequence: 2 },
-    { id: "evt-2", type: "ALERT", timestamp: "2026-11-20T10:00:00Z", sequence: 3 },
-    { id: "evt-4", type: "ROLLBACK", timestamp: "2026-11-20T11:00:00Z", sequence: 1 },
+    {
+      id: "evt-3",
+      type: "DEPLOY",
+      timestamp: "2026-11-20T10:00:00Z",
+      sequence: 2,
+    },
+    {
+      id: "evt-1",
+      type: "DEPLOY",
+      timestamp: "2026-11-20T10:00:00Z",
+      sequence: 2,
+    },
+    {
+      id: "evt-2",
+      type: "ALERT",
+      timestamp: "2026-11-20T10:00:00Z",
+      sequence: 3,
+    },
+    {
+      id: "evt-4",
+      type: "ROLLBACK",
+      timestamp: "2026-11-20T11:00:00Z",
+      sequence: 1,
+    },
   ];
 
   it("sorts status lists deterministically regardless of input order without mutating input", () => {
     const forward = sortStatusList(statusItems);
     const reversed = sortStatusList([...statusItems].reverse());
 
-    expect(forward.map((i) => i.id)).toEqual(["svc-c", "svc-d", "svc-a", "svc-b"]);
+    expect(forward.map((i) => i.id)).toEqual([
+      "svc-c",
+      "svc-d",
+      "svc-a",
+      "svc-b",
+    ]);
     expect(reversed.map((i) => i.id)).toEqual(forward.map((i) => i.id));
     expect(statusItems[0].id).toBe("svc-b");
   });
@@ -37,7 +62,12 @@ describe("deterministic sorting for status and event lists", () => {
     const forward = sortEventList(eventItems);
     const reversed = sortEventList([...eventItems].reverse());
 
-    expect(forward.map((e) => e.id)).toEqual(["evt-4", "evt-2", "evt-1", "evt-3"]);
+    expect(forward.map((e) => e.id)).toEqual([
+      "evt-4",
+      "evt-2",
+      "evt-1",
+      "evt-3",
+    ]);
     expect(reversed.map((e) => e.id)).toEqual(forward.map((e) => e.id));
   });
 
@@ -64,7 +94,12 @@ describe("deterministic sorting for status and event lists", () => {
 
     expect(result.attempts).toBe(2);
     expect(delays).toEqual([100]);
-    expect(result.items.map((i) => i.id)).toEqual(["svc-c", "svc-d", "svc-a", "svc-b"]);
+    expect(result.items.map((i) => i.id)).toEqual([
+      "svc-c",
+      "svc-d",
+      "svc-a",
+      "svc-b",
+    ]);
   });
 
   it("fails fast on validation errors and exhausts retries on persistent fetch failures", async () => {
@@ -125,8 +160,16 @@ describe("deterministic sorting for status and event lists", () => {
     expect(() =>
       sortStatusList(
         [
-          { id: "dup-1", status: "CRITICAL", updatedAt: "2026-11-20T10:00:00Z" },
-          { id: "dup-1", status: "OPERATIONAL", updatedAt: "2026-11-20T11:00:00Z" },
+          {
+            id: "dup-1",
+            status: "CRITICAL",
+            updatedAt: "2026-11-20T10:00:00Z",
+          },
+          {
+            id: "dup-1",
+            status: "OPERATIONAL",
+            updatedAt: "2026-11-20T11:00:00Z",
+          },
         ],
         { rejectDuplicateIds: true },
       ),
@@ -136,9 +179,24 @@ describe("deterministic sorting for status and event lists", () => {
   it("normalizes lowercase custom status priorities and guards non-finite severity", () => {
     const sorted = sortStatusList(
       [
-        { id: "s1", status: "  pending ", severity: Number.NaN, updatedAt: "2026-11-20T10:00:00Z" },
-        { id: "s2", status: "PENDING", severity: 1, updatedAt: "2026-11-20T10:00:00Z" },
-        { id: "s3", status: "critical", severity: 5, updatedAt: "2026-11-20T09:00:00Z" },
+        {
+          id: "s1",
+          status: "  pending ",
+          severity: Number.NaN,
+          updatedAt: "2026-11-20T10:00:00Z",
+        },
+        {
+          id: "s2",
+          status: "PENDING",
+          severity: 1,
+          updatedAt: "2026-11-20T10:00:00Z",
+        },
+        {
+          id: "s3",
+          status: "critical",
+          severity: 5,
+          updatedAt: "2026-11-20T09:00:00Z",
+        },
       ],
       { statusPriority: { critical: 1, pending: 2 } },
     );
@@ -148,12 +206,29 @@ describe("deterministic sorting for status and event lists", () => {
 
   it("supports mixed-status prioritization in sortEventList when enabled", () => {
     const mixedEvents: EventListItem[] = [
-      { id: "e-ok", type: "SYNC", status: "COMPLETED", timestamp: "2026-11-20T12:00:00Z" },
-      { id: "e-crit", type: "ALERT", status: "critical", timestamp: "2026-11-20T09:00:00Z" },
-      { id: "e-pend", type: "RETRY", status: "PENDING", timestamp: "2026-11-20T11:00:00Z" },
+      {
+        id: "e-ok",
+        type: "SYNC",
+        status: "COMPLETED",
+        timestamp: "2026-11-20T12:00:00Z",
+      },
+      {
+        id: "e-crit",
+        type: "ALERT",
+        status: "critical",
+        timestamp: "2026-11-20T09:00:00Z",
+      },
+      {
+        id: "e-pend",
+        type: "RETRY",
+        status: "PENDING",
+        timestamp: "2026-11-20T11:00:00Z",
+      },
     ];
 
-    const prioritized = sortEventList(mixedEvents, { prioritizeByStatus: true });
+    const prioritized = sortEventList(mixedEvents, {
+      prioritizeByStatus: true,
+    });
     expect(prioritized.map((e) => e.id)).toEqual(["e-crit", "e-pend", "e-ok"]);
 
     const byTime = sortEventList(mixedEvents);
