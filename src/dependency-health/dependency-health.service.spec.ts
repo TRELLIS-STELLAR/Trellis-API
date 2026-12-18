@@ -21,7 +21,8 @@ import {
 import { HEALTH_REDIS_CLIENT } from "../health/health.constants";
 import { REDACTED } from "./dependency-health.probe-kit";
 
-const DB_URL = "postgresql://trellis:pg-password-value@db.internal:5432/trellis";
+const DB_URL =
+  "postgresql://trellis:pg-password-value@db.internal:5432/trellis";
 const JWT = "jwt-secret-value-0123456789abcdef";
 const HORIZON = "https://horizon-testnet.stellar.org";
 const RPC = "https://eth-rpc.example.org/v1";
@@ -125,7 +126,10 @@ async function buildServiceWithCache(
           DEPENDENCY_HEALTH_CACHE_TTL_MS: cacheTtlMs,
         }),
       },
-      { provide: HEALTH_REDIS_CLIENT, useValue: { ping: jest.fn().mockResolvedValue("PONG") } },
+      {
+        provide: HEALTH_REDIS_CLIENT,
+        useValue: { ping: jest.fn().mockResolvedValue("PONG") },
+      },
     ],
   }).compile();
 
@@ -137,7 +141,10 @@ declare global {
   var __restoreEnv: (() => void) | undefined;
 }
 
-function findCheck(report: DependencyReport, id: string): DependencyCheckResult {
+function findCheck(
+  report: DependencyReport,
+  id: string,
+): DependencyCheckResult {
   const found = report.checks.find((c) => c.id === id);
   if (!found) throw new Error(`check ${id} not present in report`);
   return found;
@@ -222,8 +229,12 @@ describe("DependencyHealthService", () => {
 
   it("reports unavailable when a dependency cannot be reached", async () => {
     const service = await buildService({
-      query: jest.fn().mockRejectedValue(new Error("connect ECONNREFUSED 127.0.0.1:5432")),
-      ping: jest.fn().mockRejectedValue(new Error("getaddrinfo ENOTFOUND cache.invalid")),
+      query: jest
+        .fn()
+        .mockRejectedValue(new Error("connect ECONNREFUSED 127.0.0.1:5432")),
+      ping: jest
+        .fn()
+        .mockRejectedValue(new Error("getaddrinfo ENOTFOUND cache.invalid")),
     });
 
     const report = await service.run({ networkProbes: true });
@@ -388,6 +399,30 @@ describe("DependencyHealthService", () => {
 
     await service.run({ networkProbes: true, refresh: true });
     expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps local-only and network-enabled probe caches isolated", async () => {
+    const query = jest.fn().mockResolvedValue([{ "1": 1 }]);
+    const service = await buildServiceWithCache(query, 60_000);
+
+    const local1 = await service.run({ networkProbes: false });
+    const local2 = await service.run({ networkProbes: false });
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(local1.generatedAt).toBe(local2.generatedAt);
+    expect(local1.networkProbesSkipped).toBe(true);
+
+    const network1 = await service.run({ networkProbes: true });
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(network1.networkProbesSkipped).toBe(false);
+
+    const local3 = await service.run({ networkProbes: false });
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(local3.generatedAt).toBe(local1.generatedAt);
+
+    service.invalidateCache();
+    await service.run({ networkProbes: false });
+    await service.run({ networkProbes: true });
+    expect(query).toHaveBeenCalledTimes(4);
   });
 
   it("returns a compact public summary without targets or configuration keys", async () => {

@@ -4,11 +4,13 @@ import Redis from "ioredis";
 import { HealthController } from "./health.controller";
 import { HealthService } from "./health.service";
 import { HEALTH_REDIS_CLIENT } from "./health.constants";
+import { DependencyAwareHealthService } from "./dependency-aware-health.service";
 
 @Module({
   controllers: [HealthController],
   providers: [
     HealthService,
+    DependencyAwareHealthService,
     {
       provide: HEALTH_REDIS_CLIENT,
       inject: [ConfigService],
@@ -26,6 +28,6 @@ import { HEALTH_REDIS_CLIENT } from "./health.constants";
   ],
   // Shared with DependencyHealthModule so the PING probe reuses one lazily
   // connected client instead of opening a second connection per health check.
-  exports: [HEALTH_REDIS_CLIENT, HealthService],
+  exports: [HEALTH_REDIS_CLIENT, HealthService, DependencyAwareHealthService],
 })
 export class HealthModule {}

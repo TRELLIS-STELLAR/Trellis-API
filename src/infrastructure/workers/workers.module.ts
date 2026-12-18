@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { BackgroundWorkerController } from "./background-worker.controller";
 import { BackgroundWorkerService } from "./background-worker.service";
+import { CancellationService } from "./cancellation.service";
 import { ConcurrencyLimiterService } from "./concurrency-limiter.service";
 import { BullModule } from "@nestjs/bull";
 import { ConfigModule, ConfigService } from "@nestjs/config";
@@ -32,7 +33,15 @@ import { EventEmitterModule } from "@nestjs/event-emitter";
     EventEmitterModule.forRoot(),
   ],
   controllers: [BackgroundWorkerController],
-  providers: [BackgroundWorkerService, ConcurrencyLimiterService],
-  exports: [BackgroundWorkerService, ConcurrencyLimiterService],
+  providers: [
+    BackgroundWorkerService,
+    CancellationService,
+    ConcurrencyLimiterService,
+  ],
+  exports: [
+    BackgroundWorkerService,
+    CancellationService,
+    ConcurrencyLimiterService,
+  ],
 })
 export class WorkersModule {}
