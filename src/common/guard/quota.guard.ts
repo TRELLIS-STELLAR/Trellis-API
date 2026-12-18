@@ -1,17 +1,20 @@
-import { createClient, RedisClientType } from "redis";
 import {
   CanActivate,
   ExecutionContext,
   HttpException,
   HttpStatus,
+  Inject,
   Injectable,
   Logger,
+  Optional,
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import type { Cluster, Redis } from "ioredis";
+import { CACHE_REDIS_CLIENT } from "src/common/cache/cache.constants";
 import {
   RATE_LIMIT_KEY,
   RateLimitOptions,
-} from "../decorators/rate-limit.decorator";
+} from "src/common/decorators/rate-limit.decorator";
 import {
   RateLimitTier,
   getRateLimitPolicyFromEnv,
@@ -46,47 +49,23 @@ interface ResolvedPolicy {
   burst: number;
 }
 
+interface HeaderWritableResponse {
+  header?: (name: string, value: string | number) => unknown;
+  setHeader?: (name: string, value: string | number) => unknown;
+}
+
 @Injectable()
 export class QuotaGuard implements CanActivate {
   private readonly logger = new Logger(QuotaGuard.name);
   private readonly windows = new Map<string, RateWindowState>();
   private lastCleanupAt = Date.now();
-  private redisClient: RedisClientType | null = null;
-  private redisReady: Promise<RedisClientType | null> | null = null;
 
-  constructor(private readonly reflector: Reflector) {
-    void this.getRedisClient();
-  }
-
-  private async getRedisClient(): Promise<RedisClientType | null> {
-    if (this.redisClient?.isOpen) {
-      return this.redisClient;
-    }
-
-    if (!this.redisReady) {
-      const url = process.env.REDIS_URL;
-      if (!url) {
-        this.redisReady = Promise.resolve(null);
-      } else {
-        const client = createClient({ url }) as RedisClientType;
-        client.on("error", (err) =>
-          this.logger.error(`Redis quota client error: ${String(err)}`),
-        );
-        this.redisReady = client
-          .connect()
-          .then(() => {
-            this.redisClient = client;
-            return client;
-          })
-          .catch((err) => {
-            this.logger.error(`Failed to connect Redis quota client: ${String(err)}`);
-            return null;
-          });
-      }
-    }
-
-    return this.redisReady;
-  }
+  constructor(
+    private readonly reflector: Reflector,
+    @Optional()
+    @Inject(CACHE_REDIS_CLIENT)
+    private readonly redisClient: Redis | Cluster | null = null,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const options = this.reflector.getAllAndOverride<RateLimitOptions>(
@@ -188,50 +167,56 @@ export class QuotaGuard implements CanActivate {
     resetAt: Date;
   }> {
     const limit = MONTHLY_QUOTA_LIMITS[tier] ?? MONTHLY_QUOTA_LIMITS.free;
-    const monthKey = currentMonthKey();
+    const now = new Date();
+    const monthKey = currentMonthKey(now);
     const resetAt = new Date(
-      Date.UTC(
-        new Date().getUTCFullYear(),
-        new Date().getUTCMonth() + 1,
-        1,
-        0,
-        0,
-        0,
-        0,
-      ),
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0, 0),
     );
 
     if (!Number.isFinite(limit)) {
-      return { allowed: true, limit, remaining: Number.POSITIVE_INFINITY, resetAt };
+      return {
+        allowed: true,
+        limit,
+        remaining: Number.POSITIVE_INFINITY,
+        resetAt,
+      };
     }
 
-    const redis = await this.getRedisClient();
-    if (!redis) {
+    if (!this.redisClient) {
       return { allowed: true, limit, remaining: limit, resetAt };
     }
 
     const redisKey = `quota:${apiKey}:${monthKey}`;
-    const count = await redis.incr(redisKey);
+    try {
+      const count = await this.redisClient.incr(redisKey);
 
-    if (count === 1) {
-      const ttlSeconds = Math.max(
-        1,
-        Math.ceil((resetAt.getTime() - Date.now()) / 1000),
+      if (count === 1) {
+        const ttlSeconds = Math.max(
+          1,
+          Math.ceil((resetAt.getTime() - now.getTime()) / 1000),
+        );
+        await this.redisClient.expire(redisKey, ttlSeconds);
+      }
+
+      const remaining = Math.max(0, limit - count);
+      return {
+        allowed: count <= limit,
+        limit,
+        remaining,
+        resetAt,
+      };
+    } catch (err) {
+      this.logger.error(
+        `Redis quota increment failed for ${apiKey}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
       );
-      await redis.expire(redisKey, ttlSeconds);
+      return { allowed: true, limit, remaining: limit, resetAt };
     }
-
-    const remaining = Math.max(0, limit - count);
-    return {
-      allowed: count <= limit,
-      limit,
-      remaining,
-      resetAt,
-    };
   }
 
   private applyQuotaHeaders(
-    response: any,
+    response: HeaderWritableResponse | undefined,
     quota: { limit: number; remaining: number; resetAt: Date },
   ): void {
     const headers: Array<[string, string | number]> = [
@@ -373,7 +358,7 @@ export class QuotaGuard implements CanActivate {
   }
 
   private applyHeaders(
-    response: any,
+    response: HeaderWritableResponse | undefined,
     policy: ResolvedPolicy,
     remaining: number,
     resetAt: number,
