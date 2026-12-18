@@ -1,24 +1,25 @@
 import { ExecutionContext, HttpException, HttpStatus } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import { Test, TestingModule } from "@nestjs/testing";
+import type Redis from "ioredis";
+import { CACHE_REDIS_CLIENT } from "src/common/cache/cache.constants";
 import { QuotaGuard } from "./quota.guard";
 
-// The guard builds its own client from REDIS_URL; tests replace the whole
-// driver so the monthly counter is deterministic and no server is required.
-const mockQuotaStore = new Map<string, number>();
+interface MockIoRedis {
+  incr: jest.Mock<Promise<number>, [string]>;
+  expire: jest.Mock<Promise<number>, [string, number]>;
+}
 
-jest.mock("redis", () => ({
-  createClient: jest.fn(() => ({
-    isOpen: true,
-    on: jest.fn(),
-    connect: jest.fn().mockResolvedValue(undefined),
+function createMockIoRedis(store: Map<string, number>): MockIoRedis {
+  return {
     incr: jest.fn(async (key: string) => {
-      const next = (mockQuotaStore.get(key) ?? 0) + 1;
-      mockQuotaStore.set(key, next);
+      const next = (store.get(key) ?? 0) + 1;
+      store.set(key, next);
       return next;
     }),
-    expire: jest.fn().mockResolvedValue(true),
-  })),
-}));
+    expire: jest.fn().mockResolvedValue(1),
+  };
+}
 
 function createContext(options?: {
   user?: {
@@ -118,31 +119,34 @@ describe("QuotaGuard", () => {
     }
   });
 
-  describe("monthly API quota (redis-backed)", () => {
-    const previousRedisUrl = process.env.REDIS_URL;
+  describe("monthly API quota (shared ioredis provider)", () => {
+    let mockQuotaStore: Map<string, number>;
+    let mockRedis: MockIoRedis;
 
     function currentMonthKey(): string {
       const now = new Date();
       return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
     }
 
-    beforeEach(() => {
-      // Must be set before the guard is constructed: the client promise is
-      // resolved once and cached per instance.
-      process.env.REDIS_URL = "redis://localhost:6379";
-      mockQuotaStore.clear();
-      guard = new QuotaGuard(reflector);
+    beforeEach(async () => {
+      mockQuotaStore = new Map<string, number>();
+      mockRedis = createMockIoRedis(mockQuotaStore);
+
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          QuotaGuard,
+          { provide: Reflector, useValue: reflector },
+          {
+            provide: CACHE_REDIS_CLIENT,
+            useValue: mockRedis as unknown as Redis,
+          },
+        ],
+      }).compile();
+
+      guard = module.get<QuotaGuard>(QuotaGuard);
     });
 
-    afterEach(() => {
-      if (previousRedisUrl === undefined) {
-        delete process.env.REDIS_URL;
-      } else {
-        process.env.REDIS_URL = previousRedisUrl;
-      }
-    });
-
-    it("increments the per-key monthly counter once per request", async () => {
+    it("increments the per-key monthly counter and sets TTL once", async () => {
       jest.spyOn(reflector, "getAllAndOverride").mockReturnValue(undefined);
       const { context } = createContext({
         user: { id: "user-7", tier: "free" },
@@ -152,9 +156,11 @@ describe("QuotaGuard", () => {
       await expect(guard.canActivate(context)).resolves.toBe(true);
       await expect(guard.canActivate(context)).resolves.toBe(true);
 
-      expect(
-        mockQuotaStore.get(`quota:key-counter:${currentMonthKey()}`),
-      ).toBe(2);
+      const key = `quota:key-counter:${currentMonthKey()}`;
+      expect(mockQuotaStore.get(key)).toBe(2);
+      expect(mockRedis.incr).toHaveBeenCalledTimes(2);
+      expect(mockRedis.expire).toHaveBeenCalledTimes(1);
+      expect(mockRedis.expire).toHaveBeenCalledWith(key, expect.any(Number));
     });
 
     it("emits the paid-tier monthly limit, not the free-tier fallback", async () => {
@@ -211,6 +217,33 @@ describe("QuotaGuard", () => {
         "unlimited",
       );
       expect(mockQuotaStore.size).toBe(0);
+      expect(mockRedis.incr).not.toHaveBeenCalled();
+    });
+
+    it("fails open when no shared ioredis client is configured", async () => {
+      jest.spyOn(reflector, "getAllAndOverride").mockReturnValue(undefined);
+      const noRedisGuard = new QuotaGuard(reflector, null);
+      const { context, response } = createContext({
+        user: { id: "user-11", tier: "free" },
+        headers: { "x-api-key": "key-no-redis" },
+      });
+
+      await expect(noRedisGuard.canActivate(context)).resolves.toBe(true);
+      expect(response.header).toHaveBeenCalledWith("X-Quota-Limit", 10_000);
+      expect(response.header).toHaveBeenCalledWith("X-Quota-Remaining", 10_000);
+    });
+
+    it("fails open when the shared ioredis client errors", async () => {
+      jest.spyOn(reflector, "getAllAndOverride").mockReturnValue(undefined);
+      mockRedis.incr.mockRejectedValueOnce(new Error("ECONNREFUSED"));
+      const { context, response } = createContext({
+        user: { id: "user-12", tier: "free" },
+        headers: { "x-api-key": "key-err" },
+      });
+
+      await expect(guard.canActivate(context)).resolves.toBe(true);
+      expect(response.header).toHaveBeenCalledWith("X-Quota-Limit", 10_000);
+      expect(response.header).toHaveBeenCalledWith("X-Quota-Remaining", 10_000);
     });
   });
 });
