@@ -228,6 +228,13 @@ import { PauseAuditLog } from "./infrastructure/pause-control/entities/pause-aud
 import { InvariantReportEntity } from "./monitoring/invariant-monitor/entities/invariant-report.entity";
 import { ReleaseModule } from "./common/release/release.module";
 import { DomainModulesModule } from "./domains/domain-modules.module";
+// Billing entities (issue #637)
+import { AccountPlan } from "./billing/entities/account-plan.entity";
+import { Subscription } from "./billing/entities/subscription.entity";
+import { MeteredUsage } from "./billing/entities/metered-usage.entity";
+import { BillingAuditRecord } from "./billing/entities/billing-audit-record.entity";
+// Passkey credential entity (issue #638)
+import { PasskeyCredential } from "./core/auth/entities/passkey-credential.entity";
 
 @Module({
   imports: [
@@ -263,6 +270,15 @@ import { DomainModulesModule } from "./domains/domain-modules.module";
           // list, so registering it changes nothing until cascade targets are
           // declared deliberately.
           subscribers: [SoftDeleteCascadeSubscriber],
+          // Issue #637: billing state persisted instead of in-memory maps.
+          // Issue #638: WebAuthn passkey credentials persisted.
+          entities: [
+            AccountPlan,
+            Subscription,
+            MeteredUsage,
+            BillingAuditRecord,
+            PasskeyCredential,
+          ],
         }),
     }),
 
