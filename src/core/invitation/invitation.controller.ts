@@ -14,27 +14,22 @@ import { RolesGuard } from "../../common/guard/roles.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { Roles } from "../../common/guard/roles.decorator";
 import { Role } from "../../common/guard/roles.enum";
-import { SkipThrottle, Throttle } from "@nestjs/throttler";
-import { DistributedRateLimitGuard } from "../../rate-limiting/rate-limiting.guard";
+import { RateLimit } from "../../common/decorators/rate-limit.decorator";
 
 @Controller("invitations")
-@UseGuards(DistributedRateLimitGuard)
 export class InvitationController {
   constructor(private readonly invitationService: InvitationService) {}
 
   @Post()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.MAINTAINER, Role.ADMIN)
-  @Throttle({ default: { limit: 5, ttl: 60 } }) // Rate limit: max 5 invites per minute
-  create(
-    @Body() createDto: CreateInvitationDto,
-    @CurrentUser() user: any,
-  ) {
+  @RateLimit({ level: "auth", limit: 5, windowMs: 60_000 })
+  create(@Body() createDto: CreateInvitationDto, @CurrentUser() user: any) {
     return this.invitationService.create(createDto, user.id, user.role);
   }
 
   @Post("accept")
-  @Throttle({ default: { limit: 10, ttl: 60 } }) // Rate limit: max 10 accepts per minute
+  @RateLimit({ level: "auth", limit: 10, windowMs: 60_000 })
   accept(@Body() acceptDto: AcceptInvitationDto) {
     return this.invitationService.accept(acceptDto.token);
   }
@@ -42,10 +37,7 @@ export class InvitationController {
   @Patch(":id/revoke")
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.MAINTAINER, Role.ADMIN)
-  revoke(
-    @Param("id") id: string,
-    @CurrentUser() user: any,
-  ) {
+  revoke(@Param("id") id: string, @CurrentUser() user: any) {
     return this.invitationService.revoke(id, user.id, user.role);
   }
 }

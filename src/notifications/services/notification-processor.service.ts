@@ -1,11 +1,6 @@
-import {
-  Process,
-  Processor,
-  OnQueueFailed,
-  OnQueueCompleted,
-} from "@nestjs/bull";
+import { OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
 import { Logger } from "@nestjs/common";
-import { Job } from "bull";
+import { Job } from "bullmq";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import {
@@ -31,7 +26,7 @@ interface NotificationJobData {
 }
 
 @Processor("notifications")
-export class NotificationProcessor {
+export class NotificationProcessor extends WorkerHost {
   private readonly logger = new Logger(NotificationProcessor.name);
 
   private providers = new Map<
@@ -47,7 +42,9 @@ export class NotificationProcessor {
     @InjectRepository(NotificationPreference)
     private readonly preferenceRepo: Repository<NotificationPreference>,
     // Providers injected via registerProvider
-  ) {}
+  ) {
+    super();
+  }
 
   /**
    * Register a channel provider (called by the module on init).
@@ -56,7 +53,13 @@ export class NotificationProcessor {
     this.providers.set(provider.channel, provider);
   }
 
-  @Process("process-notification")
+  async process(job: Job<NotificationJobData>): Promise<void> {
+    if (job.name !== "process-notification") {
+      throw new Error(`Unsupported notification job: ${job.name}`);
+    }
+    return this.processNotification(job);
+  }
+
   async processNotification(job: Job<NotificationJobData>): Promise<void> {
     const { notificationId } = job.data;
     this.logger.log(`Processing notification: ${notificationId}`);
@@ -190,7 +193,7 @@ export class NotificationProcessor {
         continue;
       }
 
-      // A Bull retry can run after the provider accepted the request but before
+      // A BullMQ retry can run after the provider accepted the request but before
       // this worker persisted its result.  Never re-send a channel with a
       // terminal successful log; use the same failed log for a genuine retry.
       // This preserves the existing delivery-log contract while making retries
@@ -294,14 +297,18 @@ export class NotificationProcessor {
     });
   }
 
-  @OnQueueFailed()
-  onJobFailed(job: Job<NotificationJobData>, error: Error): void {
+  @OnWorkerEvent("failed")
+  onJobFailed(job: Job<NotificationJobData> | undefined, error: Error): void {
+    if (!job) {
+      this.logger.error(`Notification worker failed: ${error.message}`);
+      return;
+    }
     this.logger.error(
       `Notification job ${job.id} failed for ${job.data.notificationId}: ${error.message}`,
     );
   }
 
-  @OnQueueCompleted()
+  @OnWorkerEvent("completed")
   onJobCompleted(job: Job<NotificationJobData>): void {
     this.logger.log(
       `Notification job ${job.id} completed for ${job.data.notificationId}`,

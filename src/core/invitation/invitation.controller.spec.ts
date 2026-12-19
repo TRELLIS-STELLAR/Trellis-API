@@ -2,7 +2,6 @@ import { Test, TestingModule } from "@nestjs/testing";
 import { InvitationController } from "./invitation.controller";
 import { InvitationService } from "./invitation.service";
 import { Role } from "src/common/guard/roles.enum";
-import { DistributedRateLimitGuard } from "src/rate-limiting/rate-limiting.guard";
 
 describe("InvitationController", () => {
   let controller: InvitationController;
@@ -22,10 +21,7 @@ describe("InvitationController", () => {
           useValue: mockInvitationService,
         },
       ],
-    })
-      .overrideGuard(DistributedRateLimitGuard)
-      .useValue({ canActivate: () => true })
-      .compile();
+    }).compile();
 
     controller = module.get<InvitationController>(InvitationController);
   });

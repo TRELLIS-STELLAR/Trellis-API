@@ -10,7 +10,7 @@ import {
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
-import * as speakeasy from "speakeasy";
+import { verify as verifyTotp } from "otplib";
 import { EnhancedAuthService } from "../enhanced-auth.service";
 import { User } from "src/core/user/entities/user.entity";
 import { TwoFactorAuth } from "../entities/auth.entity";
@@ -241,12 +241,12 @@ export class AdminTwoFactorGuard implements CanActivate, OnModuleDestroy {
       });
       if (!twoFactor || !twoFactor.secret) return false;
 
-      return speakeasy.totp.verify({
+      const result = await verifyTotp({
         secret: twoFactor.secret,
-        encoding: "base32",
         token,
-        window,
+        epochTolerance: window * 30,
       });
+      return result.valid;
     }
 
     return false;

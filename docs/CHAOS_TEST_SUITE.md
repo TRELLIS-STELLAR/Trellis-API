@@ -101,7 +101,7 @@ A process kill (SIGKILL, OOM kill, container eviction) can interrupt execution a
 
 **Rollback/recovery steps for each kill-point:**
 
-1. **After fetch, before DB write** — The simplest case. No durable state was written. The operation can be replayed without any cleanup. Bull's `at-least-once` delivery semantics handle this automatically.
+1. **After fetch, before DB write** — The simplest case. No durable state was written. The operation can be replayed without any cleanup. BullMQ's `at-least-once` delivery semantics handle this automatically.
 
 2. **After DB write, before event** — The row is authoritative. A startup reconciler should scan for rows in intermediate states (e.g. `SENDING`, `IN_PROGRESS`) older than a configurable threshold and re-emit events for them. This is safe because the event consumers must be idempotent.
 
@@ -180,7 +180,7 @@ An operation reaches the dead-letter queue when:
 
 ### 4. Background Worker: Kill after handler, before acknowledgement
 
-**Cause:** Bull uses at-least-once delivery. If the worker process dies after calling `done()` internally but before Bull receives the ack, the job is re-delivered.
+**Cause:** BullMQ uses at-least-once delivery. If the worker process dies after completing work but before BullMQ receives the acknowledgement, the job is re-delivered.
 
 **Detection:** The job appears with `status = ACTIVE` and `completedAt IS NULL` after restart.
 

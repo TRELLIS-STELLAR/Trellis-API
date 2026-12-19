@@ -46,7 +46,7 @@ import { ImpersonationController } from "./impersonation.controller";
 import { ImpersonationGuard } from "./guards/impersonation.guard";
 import { NotificationModule } from "../../notifications/notification.module";
 
-import { BullModule } from "@nestjs/bull";
+import { BullModule } from "@nestjs/bullmq";
 import { AuthEmailProcessor } from "./email-processor.service";
 import { ReferralFraudService } from "src/growth/referral/referral-fraud.service";
 
@@ -103,7 +103,7 @@ import { ReferralFraudService } from "src/growth/referral/referral-fraud.service
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => ({
-        redis: {
+        connection: {
           host: configService.get<string>("REDIS_HOST", "localhost"),
           port: configService.get<number>("REDIS_PORT", 6379),
           password: configService.get<string>("REDIS_PASSWORD"),

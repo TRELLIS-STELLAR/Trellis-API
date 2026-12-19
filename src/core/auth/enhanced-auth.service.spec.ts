@@ -2,7 +2,7 @@ import { Test, TestingModule } from "@nestjs/testing";
 import { getRepositoryToken } from "@nestjs/typeorm";
 import { JwtService } from "@nestjs/jwt";
 import { BadRequestException, UnauthorizedException } from "@nestjs/common";
-import * as speakeasy from "speakeasy";
+import { generate, generateSecret } from "otplib";
 import { EnhancedAuthService } from "./enhanced-auth.service";
 import { EmailService } from "./email.service";
 import { EventEmitter2 } from "@nestjs/event-emitter";
@@ -135,19 +135,16 @@ describe("EnhancedAuthService — 2FA", () => {
 
   describe("verifyTwoFactorSetup", () => {
     it("enables 2FA on a valid TOTP and emails the user", async () => {
-      const secret = speakeasy.generateSecret();
+      const secret = generateSecret();
       twoFactorRecord = {
         id: "2fa-1",
         userId: user.id,
-        secret: secret.base32,
+        secret,
         status: TwoFactorStatus.PENDING,
         isEnabled: false,
       } as TwoFactorAuth;
 
-      const token = speakeasy.totp({
-        secret: secret.base32,
-        encoding: "base32",
-      });
+      const token = await generate({ secret });
 
       const result = await service.verifyTwoFactorSetup(user.id!, token);
 
@@ -160,11 +157,11 @@ describe("EnhancedAuthService — 2FA", () => {
     });
 
     it("does not enable on an invalid code", async () => {
-      const secret = speakeasy.generateSecret();
+      const secret = generateSecret();
       twoFactorRecord = {
         id: "2fa-1",
         userId: user.id,
-        secret: secret.base32,
+        secret,
         status: TwoFactorStatus.PENDING,
         isEnabled: false,
       } as TwoFactorAuth;
@@ -176,14 +173,14 @@ describe("EnhancedAuthService — 2FA", () => {
   });
 
   describe("verifyTwoFactorLogin", () => {
-    let secret: speakeasy.GeneratedSecret;
+    let secret: string;
 
     beforeEach(() => {
-      secret = speakeasy.generateSecret();
+      secret = generateSecret();
       twoFactorRecord = {
         id: "2fa-1",
         userId: user.id,
-        secret: secret.base32,
+        secret,
         isEnabled: true,
         failedAttempts: 0,
         lockedUntil: null,
@@ -191,11 +188,10 @@ describe("EnhancedAuthService — 2FA", () => {
       } as TwoFactorAuth;
     });
 
-    it("issues tokens on a valid TOTP code", async () => {
-      const token = speakeasy.totp({
-        secret: secret.base32,
-        encoding: "base32",
-      });
+    it("issues tokens using a persisted Base32 secret", async () => {
+      const legacySecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+      twoFactorRecord!.secret = legacySecret;
+      const token = await generate({ secret: legacySecret });
       const result = await service.verifyTwoFactorLogin(user.id!, {
         code: token,
       });
@@ -244,10 +240,7 @@ describe("EnhancedAuthService — 2FA", () => {
 
     it("rejects verification while locked out, even with a valid code", async () => {
       twoFactorRecord!.lockedUntil = new Date(Date.now() + 10 * 60 * 1000);
-      const token = speakeasy.totp({
-        secret: secret.base32,
-        encoding: "base32",
-      });
+      const token = await generate({ secret });
       await expect(
         service.verifyTwoFactorLogin(user.id!, { code: token }),
       ).rejects.toThrow(/locked/i);

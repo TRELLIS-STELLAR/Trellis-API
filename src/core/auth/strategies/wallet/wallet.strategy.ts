@@ -9,6 +9,7 @@ import { JwtService } from "@nestjs/jwt";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { verifyMessage } from "ethers";
+import { Keypair } from "@stellar/stellar-sdk";
 import {
   AuthStrategy,
   AuthResult,
@@ -64,39 +65,65 @@ export class WalletStrategy implements AuthStrategy {
       throw new UnauthorizedException("Invalid challenge message format");
     }
 
-    // Get and consume the challenge
-    const challenge = this.challengeService.consumeChallenge(challengeId);
-    if (!challenge) {
+    // Peek at the challenge first so we only consume it after successful verification
+    const challenge = this.challengeService.getChallenge
+      ? this.challengeService.getChallenge(challengeId)
+      : undefined;
+
+    if (this.challengeService.getChallenge && !challenge) {
       throw new UnauthorizedException(
         "Challenge not found or expired. Please request a new challenge.",
       );
     }
 
+    const challengeAddress = challenge?.address;
+    const isStellar = this.isStellarAddress(challengeAddress);
+
     // Verify the signature
-    let recoveredAddress: string;
-    try {
-      recoveredAddress = verifyMessage(message, signature);
-    } catch (error) {
-      throw new UnauthorizedException("Invalid signature");
+    let verifiedAddress: string;
+    if (isStellar) {
+      verifiedAddress = this.verifyStellarSignature(
+        challengeAddress as string,
+        message,
+        signature,
+      );
+    } else {
+      try {
+        verifiedAddress = verifyMessage(message, signature);
+      } catch (error) {
+        throw new UnauthorizedException("Invalid signature");
+      }
+
+      if (
+        challengeAddress &&
+        verifiedAddress.toLowerCase() !== challengeAddress.toLowerCase()
+      ) {
+        throw new UnauthorizedException(
+          "Signature does not match challenge address",
+        );
+      }
     }
 
-    // Verify the recovered address matches the challenge address
-    if (recoveredAddress.toLowerCase() !== challenge.address) {
+    // Consume the challenge now that the signature is verified
+    const consumed = this.challengeService.consumeChallenge(challengeId);
+    if (!consumed) {
       throw new UnauthorizedException(
-        "Signature does not match challenge address",
+        "Challenge not found or expired. Please request a new challenge.",
       );
     }
 
+    const normalizedAddress = this.normalizeAddress(verifiedAddress);
+
     // Fetch wallet to get associated user and email if linked
     const wallet = await this.walletRepository.findOne({
-      where: { address: recoveredAddress.toLowerCase() },
+      where: { address: normalizedAddress },
       relations: ["user"],
     });
     const user = wallet?.user;
 
     // Issue JWT token with email and role if available
     const payload: AuthPayload = {
-      address: recoveredAddress.toLowerCase(),
+      address: normalizedAddress,
       email: user?.emailVerified ? (user.email ?? undefined) : undefined,
       role: user?.role || "user",
       tier: resolveRateLimitTierFromRole(user?.role),
@@ -106,18 +133,103 @@ export class WalletStrategy implements AuthStrategy {
 
     const token = this.jwtService.sign({ sub: user?.id, ...payload });
 
-    this.logger.log(`Wallet authenticated: ${recoveredAddress.toLowerCase()}`);
+    this.logger.log(`Wallet authenticated: ${normalizedAddress}`);
 
     return {
       token,
       user: {
-        address: recoveredAddress.toLowerCase(),
+        address: normalizedAddress,
         email: user?.emailVerified ? (user.email ?? undefined) : undefined,
         role: user?.role || "user",
         tier: resolveRateLimitTierFromRole(user?.role),
         type: "wallet",
       },
     };
+  }
+
+  /**
+   * Determine whether an address is a Stellar (ed25519) public key
+   */
+  private isStellarAddress(address?: string): boolean {
+    if (!address) {
+      return false;
+    }
+    return /^G[A-Z2-7]{55}$/.test(address);
+  }
+
+  /**
+   * Normalize an address for storage/lookup: EVM addresses are lower-cased,
+   * Stellar addresses are kept as-is.
+   */
+  private normalizeAddress(address: string): string {
+    return this.isStellarAddress(address) ? address : address.toLowerCase();
+  }
+
+  /**
+   * Verify a Stellar ed25519 signature against the challenge address
+   */
+  private verifyStellarSignature(
+    address: string,
+    message: string,
+    signature: string,
+  ): string {
+    let keypair: Keypair;
+    try {
+      keypair = Keypair.fromPublicKey(address);
+    } catch (error) {
+      throw new UnauthorizedException("Invalid Stellar address");
+    }
+
+    const signatureBuffer = this.decodeSignature(signature);
+    if (!signatureBuffer) {
+      throw new UnauthorizedException("Invalid signature");
+    }
+
+    let isValid = false;
+    try {
+      isValid = keypair.verify(Buffer.from(message, "utf8"), signatureBuffer);
+    } catch (error) {
+      throw new UnauthorizedException("Invalid signature");
+    }
+
+    if (!isValid) {
+      throw new UnauthorizedException(
+        "Signature does not match challenge address",
+      );
+    }
+
+    return address;
+  }
+
+  /**
+   * Decode a signature provided as base64 or hex
+   */
+  private decodeSignature(signature: string): Buffer | null {
+    const trimmed = signature.trim();
+    if (!trimmed) {
+      return null;
+    }
+
+    // Hex-encoded signature
+    if (/^(0x)?[0-9a-fA-F]+$/.test(trimmed) && trimmed.replace(/^0x/, "").length % 2 === 0) {
+      const hex = trimmed.replace(/^0x/, "");
+      const buffer = Buffer.from(hex, "hex");
+      if (buffer.length > 0) {
+        return buffer;
+      }
+    }
+
+    // Base64-encoded signature
+    try {
+      const buffer = Buffer.from(trimmed, "base64");
+      if (buffer.length > 0) {
+        return buffer;
+      }
+    } catch (error) {
+      return null;
+    }
+
+    return null;
   }
 
   /**

@@ -3,7 +3,7 @@ import { ValidationPipe, VersioningType } from "@nestjs/common";
 import { AppModule } from "./app.module";
 import * as helmet from "helmet";
 import { ConfigService } from "@nestjs/config";
-import { logger } from "./config/logger";
+import { logger, nestLogger } from "./config/logger";
 import { GlobalExceptionFilter } from "./common/filters/global-exception.filter";
 import { SanitizePipe } from "./common/pipes/sanitize.pipe";
 import { InputLimitsPipe } from "./common/pipes/input-limits.pipe";
@@ -44,11 +44,11 @@ async function bootstrap() {
   try {
     // Create app - we can't use ConfigService in the logger config yet because app isn't fully initialized
     app = await NestFactory.create(AppModule, {
-    // Keep the untouched request bytes available on `req.rawBody`: payment
-    // webhook signatures are computed over the exact payload, so the JSON
-    // parser must preserve it while it parses.
-    rawBody: true,
-      logger: ["log", "error", "warn", "debug", "verbose"],
+      // Keep the untouched request bytes available on `req.rawBody`: payment
+      // webhook signatures are computed over the exact payload, so the JSON
+      // parser must preserve it while it parses.
+      rawBody: true,
+      logger: nestLogger,
     });
   } catch (createAppError) {
     logger.error(
@@ -57,11 +57,11 @@ async function bootstrap() {
     );
     // Create a minimal app to still serve Swagger if possible
     app = await NestFactory.create(AppModule, {
-    // Keep the untouched request bytes available on `req.rawBody`: payment
-    // webhook signatures are computed over the exact payload, so the JSON
-    // parser must preserve it while it parses.
-    rawBody: true,
-      logger: ["log", "error", "warn"],
+      // Keep the untouched request bytes available on `req.rawBody`: payment
+      // webhook signatures are computed over the exact payload, so the JSON
+      // parser must preserve it while it parses.
+      rawBody: true,
+      logger: nestLogger,
       abortOnError: false,
     });
   }
@@ -129,35 +129,24 @@ async function bootstrap() {
 
   const port = parseInt(process.env.PORT || "3001"); // Get port from environment variable, fallback to 3001 to match .env default
 
-  // Try to start the server, but handle database connection errors gracefully
+  // Start the server once; startup failures must be visible to the orchestrator.
   try {
     await app.listen(port);
-    logger.info(`🚀 Application running on http://localhost:${port}/api/v1`);
-    logger.info(
-      `📚 API Documentation available at http://localhost:${port}/api/docs`,
-    );
-    logger.info(
-      `🔌 WebSocket endpoint available at ws://localhost:${port}/api/v1/dashboard`,
-    );
   } catch (listenError) {
     logger.error(
-      { error: listenError, stack: listenError.stack },
-      "First listen attempt failed (full error details)",
+      { error: listenError, port },
+      `Failed to listen on port ${port}`,
     );
-    logger.error(
-      { error: listenError },
-      "Failed to start server completely, but Swagger UI is still available",
-    );
-    // Still try to start the server on a basic level to serve Swagger
-    await app.listen(port);
-    logger.info(`🚀 Application running on http://localhost:${port}/api/v1`);
-    logger.info(
-      `📚 Swagger UI successfully available at http://localhost:${port}/api/docs`,
-    );
-    logger.info(
-      `🔌 WebSocket endpoint available at ws://localhost:${port}/api/v1/dashboard`,
-    );
+    throw listenError;
   }
+
+  logger.info(`🚀 Application running on http://localhost:${port}/api/v1`);
+  logger.info(
+    `📚 API Documentation available at http://localhost:${port}/api/docs`,
+  );
+  logger.info(
+    `🔌 WebSocket endpoint available at ws://localhost:${port}/api/v1/dashboard`,
+  );
 }
 
 bootstrap().catch((error) => {
