@@ -19,7 +19,7 @@ This prevents resource exhaustion, protects downstream dependencies, and provide
    - Emits monitoring events for observability
 
 2. **BackgroundWorkerService** (Enhanced)
-   - Acquires concurrency slots before enqueuing jobs to Bull
+   - Acquires concurrency slots before enqueuing jobs to BullMQ
    - Releases slots when jobs complete, fail terminally, or are cancelled
    - Integrates concurrency metrics into worker metrics endpoint
 
@@ -35,7 +35,7 @@ HTTP Request → BackgroundWorkerService.enqueue()
                  ↓
          ConcurrencyLimiter.acquire() ← Apply backpressure if at limit
                  ↓
-         Bull Queue (Redis) ← Enqueue only after slot acquired
+         BullMQ Queue (Redis) ← Enqueue only after slot acquired
                  ↓
          Worker Process ← Execute job
                  ↓
@@ -532,7 +532,7 @@ export class AutoScaler {
 
 **Scenario**: A job is cancelled while waiting in the concurrency queue.
 
-**Behavior**: Currently not supported — cancellation only works for jobs already enqueued to Bull.
+**Behavior**: Currently not supported — cancellation only works for jobs already enqueued to BullMQ.
 
 **Workaround**: Clear the entire queue via `POST /workers/concurrency/clear-queue`.
 
@@ -628,10 +628,10 @@ Located in `src/infrastructure/workers/worker-concurrency.e2e.spec.ts`.
 
 ### Integration Tests
 
-**Scenario**: Load test with Bull workers
+**Scenario**: Load test with BullMQ workers
 
 ```typescript
-import { Queue } from "bull";
+import { Queue } from "bullmq";
 import { BackgroundWorkerService } from "./background-worker.service";
 
 describe("Concurrency under load", () => {
@@ -801,7 +801,7 @@ Coordinate limits across multiple service instances using Redis:
 
 ## References
 
-- [Bull Documentation](https://github.com/OptimalBits/bull)
+- [BullMQ Documentation](https://docs.bullmq.io/)
 - [Backpressure Patterns](https://mechanical-sympathy.blogspot.com/2012/05/apply-back-pressure-when-overloaded.html)
 - [Rate Limiting Strategies](https://cloud.google.com/architecture/rate-limiting-strategies-techniques)
 - [NestJS Event Emitter](https://docs.nestjs.com/techniques/events)

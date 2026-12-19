@@ -1,7 +1,7 @@
 import { Module } from "@nestjs/common";
 import { ConfigModule, ConfigService } from "@nestjs/config";
 import { TypeOrmModule } from "@nestjs/typeorm";
-import { BullModule } from "@nestjs/bull";
+import { BullModule } from "@nestjs/bullmq";
 import { EmailLog } from "./entities/email-log.entity";
 import { User } from "../core/user/entities/user.entity";
 import { EmailController } from "./email.controller";
@@ -24,7 +24,7 @@ import { LocaleFallbackResolver } from "./templates/locale-fallback-resolver";
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => ({
-        redis: {
+        connection: {
           host: configService.get<string>("REDIS_HOST", "localhost"),
           port: configService.get<number>("REDIS_PORT", 6379),
           password: configService.get<string>("REDIS_PASSWORD"),

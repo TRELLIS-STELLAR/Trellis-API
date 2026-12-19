@@ -110,13 +110,17 @@ await queue.add('process-portfolio', withJobCorrelation({
 
 // Worker handler runs in correlation context
 import { runJobWithCorrelation } from '@common/correlation/correlation-context';
+import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { Job } from 'bullmq';
 
-@Process('process-portfolio')
-async handleJob(job: Job) {
-  return runJobWithCorrelation(job.data, (correlationId) => {
-    // Worker logic runs with correlation ID
-    return this.processPortfolio(job.data);
-  });
+@Processor('portfolio')
+export class PortfolioProcessor extends WorkerHost {
+  async process(job: Job) {
+    return runJobWithCorrelation(job.data, (correlationId) => {
+      // Worker logic runs with correlation ID
+      return this.processPortfolio(job.data);
+    });
+  }
 }
 ```
 

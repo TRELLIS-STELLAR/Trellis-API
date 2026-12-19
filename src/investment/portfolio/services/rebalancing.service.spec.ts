@@ -13,7 +13,7 @@ import { TradingTransactionService } from "./trading-transaction.service";
 import { AuditLogService } from "src/infrastructure/audit/audit-log.service";
 import { AlertDispatcherService } from "src/growth/alerts/services/alert-dispatcher.service";
 import { TransactionOptimizationService } from "src/defi/services/transaction-optimization.service";
-import { getQueueToken } from "@nestjs/bull";
+import { getQueueToken } from "@nestjs/bullmq";
 import { BadRequestException } from "@nestjs/common";
 
 describe("RebalancingService", () => {

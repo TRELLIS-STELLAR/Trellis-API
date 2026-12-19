@@ -78,4 +78,11 @@ export class BillingAuditRecord extends BaseEntity {
   /** Per-line proration detail, stored verbatim as the service computed it. */
   @Column({ type: "jsonb" })
   lineItems: ProrationLineItem[];
+
+  /**
+   * When the audit entry was recorded. Mirrors `createdAt` from BaseEntity but
+   * is exposed under the domain name the billing service uses.
+   */
+  @Column({ type: "timestamptz", default: () => "CURRENT_TIMESTAMP" })
+  recordedAt: Date;
 }

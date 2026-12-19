@@ -1,9 +1,9 @@
 import { Test, TestingModule } from "@nestjs/testing";
 import { ConfigService } from "@nestjs/config";
-import { getQueueToken } from "@nestjs/bull";
+import { getQueueToken } from "@nestjs/bullmq";
 import { EmailService } from "./email.service";
 import { AuthEmailProcessor } from "./email-processor.service";
-import { Job } from "bull";
+import { Job } from "bullmq";
 
 describe("EmailService (core/auth)", () => {
   let service: EmailService;
