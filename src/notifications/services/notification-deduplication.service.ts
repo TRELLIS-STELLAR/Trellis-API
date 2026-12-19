@@ -35,6 +35,20 @@ export class NotificationDeduplicationService {
   ) {}
 
   /**
+   * Returns true when a database write failed because it violated a unique
+   * constraint (Postgres code 23505). Used by the send path to recover from the
+   * check-then-insert race between two concurrent sends with the same key.
+   */
+  isUniqueViolation(error: unknown): boolean {
+    const err = error as
+      | { code?: string; driverError?: { code?: string }; message?: string }
+      | undefined;
+    const code = err?.code ?? err?.driverError?.code;
+    if (code === "23505") return true;
+    return /duplicate key|unique constraint/i.test(err?.message ?? "");
+  }
+
+  /**
    * Checks if an identical notification was previously processed for this user and key.
    * Time Complexity: O(1) indexed database lookup.
    * Space Complexity: O(1).

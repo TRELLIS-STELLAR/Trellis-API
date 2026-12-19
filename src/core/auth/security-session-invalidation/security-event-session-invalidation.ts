@@ -1,3 +1,9 @@
+/**
+ * Event-bus name for internal security events that must invalidate sessions.
+ * Emitters publish a {@link SecuritySessionEvent} payload.
+ */
+export const SECURITY_SESSION_EVENT = "security.session.invalidation.requested";
+
 export type SecurityEventType =
   | "PASSWORD_CHANGED"
   | "MFA_DISABLED"
@@ -249,8 +255,9 @@ export async function invalidateSessionsForSecurityEvent(
   );
 
   if (!listResult.ok) {
+    const failure = listResult as { error: string; attempts: number };
     throw new Error(
-      `Failed to list active sessions for user '${event.userId}' after ${listResult.attempts} attempt(s): ${listResult.error}`,
+      `Failed to list active sessions for user '${event.userId}' after ${failure.attempts} attempt(s): ${failure.error}`,
     );
   }
 
@@ -302,10 +309,11 @@ export async function invalidateSessionsForSecurityEvent(
     if (revokeResult.ok) {
       invalidatedSessionIds.push(session.sessionId);
     } else {
+      const failure = revokeResult as { error: string; attempts: number };
       failedSessionIds.push({
         sessionId: session.sessionId,
-        attempts: revokeResult.attempts,
-        error: revokeResult.error,
+        attempts: failure.attempts,
+        error: failure.error,
       });
     }
   }
