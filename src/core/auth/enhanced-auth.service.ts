@@ -15,7 +15,7 @@ import * as bcrypt from "bcrypt";
 import { randomBytes, createHash, timingSafeEqual } from "crypto";
 import { JwtService } from "@nestjs/jwt";
 import { v4 as uuidv4 } from "uuid";
-import * as speakeasy from "speakeasy";
+import { generateSecret, generateURI, verify as verifyTotp } from "otplib";
 import * as qrcode from "qrcode";
 import { EmailService } from "./email.service";
 import { User } from "src/core/user/entities/user.entity";
@@ -281,17 +281,15 @@ export class EnhancedAuthService {
     }
 
     // Generate TOTP secret
-    const secret = speakeasy.generateSecret({
-      name: `trellis (${user.email})`,
+    const secret = generateSecret();
+    const otpauthUrl = generateURI({
+      label: `trellis (${user.email})`,
       issuer: "trellis",
+      secret,
     });
 
-    if (!secret.otpauth_url) {
-      throw new BadRequestException("Failed to generate TOTP provisioning URI");
-    }
-
     // Generate QR code
-    const qrCodeUrl: string = await qrcode.toDataURL(secret.otpauth_url);
+    const qrCodeUrl: string = await qrcode.toDataURL(otpauthUrl);
 
     // Generate backup codes — only the hashes are persisted; the plaintext set
     // is returned to the user exactly once and can never be recovered after.
@@ -305,7 +303,7 @@ export class EnhancedAuthService {
       userId,
       type: TwoFactorType.TOTP,
       status: TwoFactorStatus.PENDING,
-      secret: secret.base32,
+      secret,
       backupCodes: JSON.stringify(hashed),
       isEnabled: false,
       failedAttempts: 0,
@@ -315,7 +313,7 @@ export class EnhancedAuthService {
     await this.twoFactorRepository.save(twoFactor);
 
     return {
-      secret: secret.base32,
+      secret,
       qrCodeUrl,
       backupCodes: plaintext,
     };
@@ -334,12 +332,12 @@ export class EnhancedAuthService {
     });
     if (!twoFactor || !twoFactor.secret) return false;
 
-    return speakeasy.totp.verify({
+    const result = await verifyTotp({
       secret: twoFactor.secret,
-      encoding: "base32",
       token,
-      window,
+      epochTolerance: window * 30,
     });
+    return result.valid;
   }
 
   async verifyTwoFactorSetup(
@@ -355,12 +353,12 @@ export class EnhancedAuthService {
     }
 
     // Verify TOTP code with clock skew tolerance window
-    const verified = speakeasy.totp.verify({
+    const result = await verifyTotp({
       secret: twoFactor.secret,
-      encoding: "base32",
       token: code,
-      window: this.clockSkewWindow,
+      epochTolerance: this.clockSkewWindow * 30,
     });
+    const verified = result.valid;
 
     if (verified) {
       await this.twoFactorRepository.update(twoFactor.id, {
@@ -448,12 +446,12 @@ export class EnhancedAuthService {
         throw new UnauthorizedException("TOTP token has already been used");
       }
 
-      verified = speakeasy.totp.verify({
+      const result = await verifyTotp({
         secret: twoFactor.secret,
-        encoding: "base32",
         token: verifyDto.code.trim(),
-        window: this.clockSkewWindow,
+        epochTolerance: this.clockSkewWindow * 30,
       });
+      verified = result.valid;
 
       if (verified) {
         this.usedTotpTokens.set(replayKey, Date.now() + 60 * 1000);

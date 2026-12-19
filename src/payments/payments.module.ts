@@ -33,7 +33,7 @@ import { WebhookSignatureService } from "./webhooks/webhook-signature.service";
 /**
  * Wires the payment-processor plugin system.
  *
- * Imports only Config/Http/Discovery (no TypeORM/Bull/Redis) so the module
+ * Imports only Config/Http/Discovery (no TypeORM/BullMQ/Redis) so the module
  * boots standalone in integration tests. Adapters tagged with
  * `@RegisterPaymentProcessor()` are auto-registered on init — adding a new
  * processor means adding one provider here (or anywhere Nest can discover it),

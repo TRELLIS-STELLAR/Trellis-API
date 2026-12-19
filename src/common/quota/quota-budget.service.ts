@@ -20,6 +20,7 @@
 import { Injectable, Logger, Optional, Inject } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type Redis from "ioredis";
+import { MONTHLY_QUOTA_LIMITS } from "../../config/quota.config";
 import { QUOTA_BUDGET_REDIS } from "./quota-budget.constants";
 
 export type ResourceKey =
@@ -105,11 +106,7 @@ export const DEFAULT_QUOTA_POLICIES: QuotaPolicy[] = [
 ];
 
 // Tier-based monthly API call quota limits (as defined in the issue)
-export const DEFAULT_TIER_LIMITS: Record<string, number> = {
-  free: 10_000,
-  pro: 1_000_000,
-  enterprise: Infinity,
-};
+export const DEFAULT_TIER_LIMITS: Record<string, number> = MONTHLY_QUOTA_LIMITS;
 
 const REDIS_KEY_PREFIX = "trellis:quota:";
 const MONTHLY_KEY_PREFIX = "quota:";
@@ -493,16 +490,26 @@ export class QuotaBudgetService {
     if (this.redis) {
       try {
         const pipeline = this.redis.pipeline();
-        pipeline.incrby(this.redisKey(key), cost);
-        pipeline.ptl();
-        i;
-        const results = (await pipeline.exec()) as [
-          [null, number],
-          [null, number],
-        ];
-        const total = results[0][1] ?? cost;
-        const ptl = results[1][1];
-        if (ptl === -1) {
+        const redisKey = this.redisKey(key);
+        pipeline.incrby(redisKey, cost);
+        pipeline.pttl(redisKey);
+        const results = await pipeline.exec();
+        if (!results) {
+          throw new Error(
+            "Redis returned no result for monthly quota increment",
+          );
+        }
+
+        const [incrementResult, ttlResult] = results;
+        if (incrementResult[0]) throw incrementResult[0];
+        if (ttlResult[0]) throw ttlResult[0];
+
+        const total = Number(incrementResult[1]);
+        const ttlMs = Number(ttlResult[1]);
+        if (!Number.isFinite(total)) {
+          throw new Error("Redis returned an invalid monthly quota total");
+        }
+        if (ttlMs === -1) {
           await this.redis.expire(this.redisKey(key), ttlSec);
         }
         return total;
@@ -615,8 +622,8 @@ export class QuotaBudgetService {
 
   private maybeCleanMemStore(now: number): void {
     if (this.memStore.size < 500 && now - this.lastMemCleanup < 60_000) return;
-    for (const [i, v] of this.memStore.entries()) {
-      if (v.resetAt <= now) this.memStore.delete(k);
+    for (const [key, value] of this.memStore.entries()) {
+      if (value.resetAt <= now) this.memStore.delete(key);
     }
     this.lastMemCleanup = now;
   }

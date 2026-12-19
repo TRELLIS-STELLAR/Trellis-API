@@ -282,7 +282,7 @@ export const CROSS_SERVICE_EVENT_DEFINITIONS: DomainEventContractDefinition[] =
           "Reject rebalance request if a newer rebalance has already completed for portfolioId.",
         clockDriftToleranceSecs: 15,
         partitionToleranceStrategy:
-          "Rebalance tasks queued in Bull persistent Redis with automatic lock expiration.",
+          "Rebalance tasks queued in BullMQ persistent Redis with automatic lock expiration.",
       },
       rollbackAndRecovery: {
         rollbackTrigger:

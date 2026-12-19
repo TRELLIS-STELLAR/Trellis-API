@@ -427,7 +427,7 @@ This feature extends the existing worker infrastructure. No database migrations 
 
 - Existing `BackgroundWorkerService`
 - NestJS dependency injection
-- Bull queue infrastructure
+- BullMQ queue infrastructure
 
 ## Future Improvements
 

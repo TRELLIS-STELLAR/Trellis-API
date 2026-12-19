@@ -1111,7 +1111,7 @@ function evaluateDeFiAdapterPolicyImpact(
       rollbackProcedure:
         "Revert DeFi adapter policy immediately to stop unsubmitted jobs in 'defi-emergency-exit', then reconcile already settled on-chain transactions.",
       recoverySteps: [
-        "Pause 'defi-emergency-exit' Bull queue before reverting config to halt in-flight unwinds.",
+        "Pause 'defi-emergency-exit' BullMQ queue before reverting config to halt in-flight unwinds.",
         "Restore enabledAdapters, minHealthFactor, and emergencyExitOnly to previous values.",
         "Run Stellar/EVM position reconciliation to re-sync positions that already exited on-chain.",
       ],

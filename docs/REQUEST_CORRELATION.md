@@ -40,7 +40,7 @@ guards and the exception filter.
 | --- | --- |
 | Log lines (`LoggerService`) | `correlationId` is added to every entry written inside a scope, unless the caller set one. |
 | Error responses (`GlobalExceptionFilter`) | Uses the scope's ID, or a validated header if the filter somehow runs outside the middleware. The ID goes in the `x-correlation-id` and `x-request-id` headers and in the `correlationId` body field. Guard rejections (401/403) are covered because the middleware runs before guards. |
-| Background jobs (`BackgroundWorkerService.enqueue`) | An explicit valid `correlationId` wins; otherwise the scope's ID is used. It is stored on the job record and stamped into the Bull payload as `_correlationId`. |
+| Background jobs (`BackgroundWorkerService.enqueue`) | An explicit valid `correlationId` wins; otherwise the scope's ID is used. It is stored on the job record and stamped into the BullMQ payload as `_correlationId`. |
 | Manual job retry (`retryJob`) | Re-stamps the job's **original** ID, not the operator's request ID. |
 | Retry records (`RetrySchedulerService.schedule`) | Same precedence as jobs; persisted in the existing `correlationId` column and included in the `retry.failed` and `retry.dead_letter` events. |
 | Webhook jobs | `withJobCorrelation` stamps the queued payload; `WebhookProcessor` re-enters the scope with `runJobWithCorrelation`. |

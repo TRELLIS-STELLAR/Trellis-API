@@ -177,6 +177,7 @@ import { FeatureRolloutModule } from "./infrastructure/feature-rollout/feature-r
 // Guards
 import { APP_FILTER } from "@nestjs/core";
 import { DistributedRateLimitGuard } from "./rate-limiting/rate-limiting.guard";
+import { QuotaEnforcementGuard } from "./common/guard/quota-enforcement.guard";
 import { RolesGuard } from "./common/guard/roles.guard";
 import { KycGuard } from "./common/guard/kyc.guard";
 import { ImpersonationGuard } from "./core/auth/guards/impersonation.guard";
@@ -357,6 +358,10 @@ import { DomainModulesModule } from "./domains/domain-modules.module";
     {
       provide: APP_GUARD,
       useClass: DistributedRateLimitGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: QuotaEnforcementGuard,
     },
     {
       provide: APP_GUARD,
