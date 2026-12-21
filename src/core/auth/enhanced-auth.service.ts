@@ -12,7 +12,7 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { EventEmitter2 } from "@nestjs/event-emitter";
 import { Repository } from "typeorm";
 import * as bcrypt from "bcrypt";
-import { randomBytes, createHash, timingSafeEqual } from "crypto";
+import { randomBytes, createHash, timingSafeEqual, randomUUID } from "crypto";
 import { JwtService } from "@nestjs/jwt";
 import { v4 as uuidv4 } from "uuid";
 import { generateSecret, generateURI, verify as verifyTotp } from "otplib";
@@ -38,6 +38,11 @@ import {
   REFERRAL_REGISTERED_EVENT,
   ReferralRegisteredEvent,
 } from "src/growth/referral/referral-registered.event";
+import {
+  SECURITY_SESSION_EVENT,
+  SecurityEventType,
+  SecuritySessionEvent,
+} from "./security-session-invalidation/security-event-session-invalidation";
 
 @Injectable()
 export class EnhancedAuthService {
@@ -486,6 +491,16 @@ export class EnhancedAuthService {
       }
 
       await this.twoFactorRepository.save(twoFactor);
+      if (twoFactor.lockedUntil && twoFactor.lockedUntil.getTime() > Date.now()) {
+        // A lockout is a security event: stop refresh tokens and tracked
+        // sessions before the caller sees the error.
+        await this.revokeAllRefreshTokens(userId);
+        await this.emitSecurityEvent(
+          "ACCOUNT_LOCKED",
+          userId,
+          "too many failed 2FA attempts",
+        );
+      }
       throw new UnauthorizedException(lockedMessage);
     }
 
@@ -598,7 +613,43 @@ export class EnhancedAuthService {
       await this.notify2faChange(user.email, "disabled");
     }
 
+    // Disabling a second factor is a security event: revoke refresh tokens and
+    // all tracked sessions so a stolen session cannot outlive the change.
+    await this.revokeAllRefreshTokens(userId);
+    await this.emitSecurityEvent(
+      "MFA_DISABLED",
+      userId,
+      "two-factor authentication disabled",
+    );
+
     return { success: true };
+  }
+
+  /**
+   * Publish a security event for session invalidation. Best effort: a failing
+   * listener must not undo or block the security action that already happened.
+   */
+  private async emitSecurityEvent(
+    eventType: SecurityEventType,
+    userId: string,
+    reason: string,
+  ): Promise<void> {
+    const event: SecuritySessionEvent = {
+      eventId: randomUUID(),
+      userId,
+      eventType,
+      occurredAt: new Date().toISOString(),
+      reason,
+    };
+    try {
+      await this.eventEmitter.emitAsync(SECURITY_SESSION_EVENT, event);
+    } catch (error) {
+      this.logger.warn(
+        `Failed to emit security event ${eventType} for user ${userId}: ${
+          (error as Error)?.message ?? error
+        }`,
+      );
+    }
   }
 
   private async generateTokens(

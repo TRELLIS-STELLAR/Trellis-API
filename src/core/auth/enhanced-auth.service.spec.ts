@@ -6,6 +6,7 @@ import { generate, generateSecret } from "otplib";
 import { EnhancedAuthService } from "./enhanced-auth.service";
 import { EmailService } from "./email.service";
 import { EventEmitter2 } from "@nestjs/event-emitter";
+import { SECURITY_SESSION_EVENT } from "./security-session-invalidation/security-event-session-invalidation";
 import { User } from "../user/entities/user.entity";
 import {
   RefreshToken,
@@ -27,6 +28,7 @@ jest.mock("qrcode", () => ({
 
 describe("EnhancedAuthService — 2FA", () => {
   let service: EnhancedAuthService;
+  let eventEmitter: EventEmitter2;
   let twoFactorRecord: Partial<TwoFactorAuth> | null;
 
   const user: Partial<User> = {
@@ -103,6 +105,7 @@ describe("EnhancedAuthService — 2FA", () => {
     }).compile();
 
     service = module.get(EnhancedAuthService);
+    eventEmitter = module.get(EventEmitter2);
   });
 
   describe("setupTwoFactor", () => {
@@ -270,6 +273,22 @@ describe("EnhancedAuthService — 2FA", () => {
       expect(emailService.send2faChangeNotification).toHaveBeenCalledWith(
         user.email,
         "disabled",
+      );
+    });
+
+    it("revokes refresh tokens and emits a security event that invalidates sessions", async () => {
+      await service.disableTwoFactor(user.id!, "pw");
+
+      expect(refreshTokenRepository.update).toHaveBeenCalledWith(
+        { userId: user.id, revoked: false },
+        expect.objectContaining({ revoked: true }),
+      );
+      expect(eventEmitter.emitAsync).toHaveBeenCalledWith(
+        SECURITY_SESSION_EVENT,
+        expect.objectContaining({
+          userId: user.id,
+          eventType: "MFA_DISABLED",
+        }),
       );
     });
 

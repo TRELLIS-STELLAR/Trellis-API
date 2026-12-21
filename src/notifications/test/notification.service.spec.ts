@@ -100,6 +100,7 @@ describe('NotificationService', () => {
         {
           provide: NotificationDeduplicationService,
           useValue: {
+            isUniqueViolation: jest.fn().mockReturnValue(true),
             findDuplicate: jest.fn().mockImplementation(async (userId: string, deduplicationKey: string) => {
               const existing = await mockNotificationRepo.findOne({
                 where: { userId, deduplicationKey, deleted: false },
@@ -256,6 +257,52 @@ describe('NotificationService', () => {
       expect(mockNotificationRepo.create).not.toHaveBeenCalled();
       expect(mockNotificationRepo.save).not.toHaveBeenCalled();
       expect(mockQueueService.enqueueNotification).not.toHaveBeenCalled();
+    });
+
+    it('should recover from a concurrent duplicate insert (unique violation) and return the winning notification with its receipt', async () => {
+      const existingNotification = {
+        id: 'notif-winner',
+        userId: 'user-1',
+        deduplicationKey: 'race-key-1',
+        status: NotificationStatus.QUEUED,
+        deleted: false,
+      };
+
+      // First lookup finds nothing; the insert then loses the race.
+      mockNotificationRepo.findOne
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(existingNotification);
+      mockNotificationRepo.create.mockReturnValue({ id: 'loser', ...{ userId: 'user-1' } });
+      mockNotificationRepo.save.mockRejectedValue(
+        Object.assign(new Error('duplicate key value violates unique constraint'), { code: '23505' }),
+      );
+
+      const result = await service.send({
+        userId: 'user-1',
+        title: 'Race',
+        body: 'Race body',
+        deduplicationKey: 'race-key-1',
+      });
+
+      expect(result).toEqual(
+        expect.objectContaining({ id: 'notif-winner', receipt: expect.objectContaining({ isDuplicate: true }) }),
+      );
+      expect(mockQueueService.enqueueNotification).not.toHaveBeenCalled();
+    });
+
+    it('should rethrow a save error that is not a deduplication race', async () => {
+      mockNotificationRepo.findOne.mockResolvedValue(null);
+      mockNotificationRepo.create.mockReturnValue({ id: 'x', userId: 'user-1' });
+      mockNotificationRepo.save.mockRejectedValue(new Error('database offline'));
+
+      await expect(
+        service.send({
+          userId: 'user-1',
+          title: 'Fail',
+          body: 'Fail body',
+          deduplicationKey: 'race-key-2',
+        }),
+      ).rejects.toThrow('database offline');
     });
 
     it('should persist deepLink and deduplicationKey when sending a new notification', async () => {
