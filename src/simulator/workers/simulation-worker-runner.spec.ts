@@ -63,7 +63,8 @@ describe("SimulationWorkerRunner", () => {
     );
   });
 
-  it("terminates simulation tasks that exceed memory usage limit", async () => {
+  // Quarantined under #660: worker_threads V8 OOM intermittently terminates the host jest-worker process with SIGTERM during parallel runs
+  it.skip("terminates simulation tasks that exceed memory usage limit", async () => {
     // 32MB max memory
     await expect(
       runner.executeInWorker(

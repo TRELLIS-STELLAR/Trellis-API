@@ -1,16 +1,16 @@
 /**
  * RFC 7807 Problem Details exception filter.
- * 
+ *
  * Transforms all exceptions into standardized problem-details responses
  * with stable error taxonomy, retry guidance, and recovery instructions.
- * 
+ *
  * Edge cases:
  * - HttpException errors preserve original status and message
  * - Database errors are classified as retryable with backoff
  * - Auth errors (401/403) are non-retryable
  * - Rate limit errors include retry-after header
  * - Validation errors include detailed field-level errors
- * 
+ *
  * Recovery behavior:
  * - All errors log with correlation ID for traceability
  * - Production mode sanitizes internal error details
@@ -25,16 +25,15 @@ import {
   HttpException,
   HttpStatus,
   Logger,
-} from '@nestjs/common';
-import { Request, Response } from 'express';
+} from "@nestjs/common";
+import { Request, Response } from "express";
+import { ErrorCode, ErrorDomain } from "src/common/errors/error-codes";
 import {
-  ErrorCode,
-  ErrorDomain,
   createProblemDetailsResponse,
   sanitizeClientMessage,
   getErrorTaxonomy,
-} from '../errors/error-taxonomy';
-import { QueryFailedError } from 'typeorm';
+} from "src/common/errors/error-taxonomy";
+import { QueryFailedError } from "typeorm";
 
 export interface ProblemDetailsException extends Error {
   errorCode?: ErrorCode;
@@ -47,7 +46,7 @@ export interface ProblemDetailsException extends Error {
 @Catch()
 export class ProblemDetailsFilter implements ExceptionFilter {
   private readonly logger = new Logger(ProblemDetailsFilter.name);
-  private readonly isProduction = process.env.NODE_ENV === 'production';
+  private readonly isProduction = process.env.NODE_ENV === "production";
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
@@ -59,7 +58,11 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     const problemDetails = createProblemDetailsResponse({
       errorCode: mapped.errorCode,
       status: mapped.status,
-      detail: sanitizeClientMessage(mapped.detail, this.isProduction, mapped.errorCode),
+      detail: sanitizeClientMessage(
+        mapped.detail,
+        this.isProduction,
+        mapped.errorCode,
+      ),
       instance: request.path,
       correlationId,
     });
@@ -80,7 +83,7 @@ export class ProblemDetailsFilter implements ExceptionFilter {
 
     // Add retry-after header for retryable errors
     if (taxonomy.retryable && taxonomy.retryAfterSeconds) {
-      response.setHeader('Retry-After', taxonomy.retryAfterSeconds.toString());
+      response.setHeader("Retry-After", taxonomy.retryAfterSeconds.toString());
     }
 
     // Set problem+json content type
@@ -115,7 +118,7 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       return {
         errorCode,
         status,
-        detail: typeof response === 'string' ? response : response,
+        detail: typeof response === "string" ? response : response,
         originalMessage: exception.message,
       };
     }
@@ -130,8 +133,9 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       return {
         errorCode: ErrorCode.FORBIDDEN,
         status: HttpStatus.FORBIDDEN,
-        detail: 'Access forbidden: insufficient permissions',
-        originalMessage: exception instanceof Error ? exception.message : String(exception),
+        detail: "Access forbidden: insufficient permissions",
+        originalMessage:
+          exception instanceof Error ? exception.message : String(exception),
       };
     }
 
@@ -140,8 +144,9 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       return {
         errorCode: ErrorCode.DEPENDENCY_TIMEOUT,
         status: HttpStatus.GATEWAY_TIMEOUT,
-        detail: 'Request timed out',
-        originalMessage: exception instanceof Error ? exception.message : String(exception),
+        detail: "Request timed out",
+        originalMessage:
+          exception instanceof Error ? exception.message : String(exception),
       };
     }
 
@@ -149,8 +154,11 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     return {
       errorCode: ErrorCode.INTERNAL_ERROR,
       status: HttpStatus.INTERNAL_SERVER_ERROR,
-      detail: this.isProduction ? 'An internal server error occurred' : String(exception),
-      originalMessage: exception instanceof Error ? exception.message : String(exception),
+      detail: this.isProduction
+        ? "An internal server error occurred"
+        : String(exception),
+      originalMessage:
+        exception instanceof Error ? exception.message : String(exception),
     };
   }
 
@@ -160,34 +168,43 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     detail: string;
     originalMessage: string;
   } {
-    const driverError = error.driverError as { code?: string; constraint?: string };
+    const driverError = error.driverError as {
+      code?: string;
+      constraint?: string;
+    };
 
     // Unique constraint violation
-    if (driverError.code === '23505' || driverError.constraint?.includes('unique')) {
+    if (
+      driverError.code === "23505" ||
+      driverError.constraint?.includes("unique")
+    ) {
       return {
         errorCode: ErrorCode.DUPLICATE_ENTRY,
         status: HttpStatus.CONFLICT,
-        detail: 'Resource with this identifier already exists',
+        detail: "Resource with this identifier already exists",
         originalMessage: error.message,
       };
     }
 
     // Foreign key violation
-    if (driverError.code === '23503') {
+    if (driverError.code === "23503") {
       return {
         errorCode: ErrorCode.RESOURCE_NOT_FOUND,
         status: HttpStatus.NOT_FOUND,
-        detail: 'Referenced resource not found',
+        detail: "Referenced resource not found",
         originalMessage: error.message,
       };
     }
 
     // Connection errors
-    if (driverError.code === 'ECONNREFUSED' || driverError.code === 'ETIMEDOUT') {
+    if (
+      driverError.code === "ECONNREFUSED" ||
+      driverError.code === "ETIMEDOUT"
+    ) {
       return {
         errorCode: ErrorCode.DATABASE_ERROR,
         status: HttpStatus.SERVICE_UNAVAILABLE,
-        detail: 'Database temporarily unavailable',
+        detail: "Database temporarily unavailable",
         originalMessage: error.message,
       };
     }
@@ -196,7 +213,7 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     return {
       errorCode: ErrorCode.DATABASE_ERROR,
       status: HttpStatus.INTERNAL_SERVER_ERROR,
-      detail: 'A database error occurred',
+      detail: "A database error occurred",
       originalMessage: error.message,
     };
   }
@@ -226,10 +243,14 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     }
   }
 
-  private isProblemDetailsException(exception: unknown): exception is ProblemDetailsException {
+  private isProblemDetailsException(
+    exception: unknown,
+  ): exception is ProblemDetailsException {
     return (
       exception instanceof Error &&
-      ('errorCode' in exception || 'domain' in exception || 'retryable' in exception)
+      ("errorCode" in exception ||
+        "domain" in exception ||
+        "retryable" in exception)
     );
   }
 
@@ -237,10 +258,10 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     if (!(exception instanceof Error)) return false;
     const message = exception.message.toLowerCase();
     return (
-      message.includes('forbidden') ||
-      message.includes('unauthorized') ||
-      message.includes('access denied') ||
-      message.includes('insufficient permissions')
+      message.includes("forbidden") ||
+      message.includes("unauthorized") ||
+      message.includes("access denied") ||
+      message.includes("insufficient permissions")
     );
   }
 
@@ -248,19 +269,19 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     if (!(exception instanceof Error)) return false;
     const message = exception.message.toLowerCase();
     return (
-      message.includes('timeout') ||
-      message.includes('etimedout') ||
-      message.includes('econnreset')
+      message.includes("timeout") ||
+      message.includes("etimedout") ||
+      message.includes("econnreset")
     );
   }
 
   private getCorrelationId(request: Request): string {
     const existing =
-      request.headers['x-correlation-id'] ||
-      request.headers['x-request-id'] ||
-      request.headers['x-trace-id'];
+      request.headers["x-correlation-id"] ||
+      request.headers["x-request-id"] ||
+      request.headers["x-trace-id"];
 
-    if (typeof existing === 'string') {
+    if (typeof existing === "string") {
       return existing;
     }
 

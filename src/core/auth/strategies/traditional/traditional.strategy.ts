@@ -75,8 +75,8 @@ export class TraditionalStrategy implements AuthStrategy {
     // Generate JWT token
     const payload: AuthPayload = {
       sub: user.id,
-      email: user.email,
-      username: user.username,
+      email: user.email ?? undefined,
+      username: user.username ?? undefined,
       role: user.role || "user",
       tier: resolveRateLimitTierFromRole(user.role),
       iat: Math.floor(Date.now() / 1000),
@@ -91,8 +91,8 @@ export class TraditionalStrategy implements AuthStrategy {
       token,
       user: {
         id: user.id,
-        email: user.email,
-        username: user.username,
+        email: user.email ?? undefined,
+        username: user.username ?? undefined,
         role: user.role || "user",
         tier: resolveRateLimitTierFromRole(user.role),
         type: "traditional",
@@ -144,8 +144,8 @@ export class TraditionalStrategy implements AuthStrategy {
     // Generate JWT token
     const payload: AuthPayload = {
       sub: user.id,
-      email: user.email,
-      username: user.username,
+      email: user.email ?? undefined,
+      username: user.username ?? undefined,
       role: user.role || "user",
       tier: resolveRateLimitTierFromRole(user.role),
       iat: Math.floor(Date.now() / 1000),
@@ -160,8 +160,8 @@ export class TraditionalStrategy implements AuthStrategy {
       token,
       user: {
         id: user.id,
-        email: user.email,
-        username: user.username,
+        email: user.email ?? undefined,
+        username: user.username ?? undefined,
         role: user.role || "user",
         tier: resolveRateLimitTierFromRole(user.role),
         type: "traditional",

@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable } from "@nestjs/common";
-import { Repository, SelectQueryBuilder } from "typeorm";
+import { ObjectLiteral, Repository, SelectQueryBuilder } from "typeorm";
 import { CursorOptions, PaginationResult } from "./cursor-pagination.dto";
 
 const CURSOR_VERSION = 1;
@@ -53,7 +53,10 @@ export class CursorPaginationService {
         ) {
           throw new Error("Malformed legacy cursor");
         }
-        const position = { createdAt: new Date(payload.createdAt), id: payload.id };
+        const position = {
+          createdAt: new Date(payload.createdAt),
+          id: payload.id,
+        };
         this.assertPosition(position);
         if (position.createdAt.toISOString() !== payload.createdAt) {
           throw new Error("Non-canonical legacy cursor timestamp");
@@ -61,7 +64,8 @@ export class CursorPaginationService {
         return position;
       }
 
-      if (!/^[A-Za-z0-9_-]+$/.test(cursor)) throw new Error("Malformed cursor encoding");
+      if (!/^[A-Za-z0-9_-]+$/.test(cursor))
+        throw new Error("Malformed cursor encoding");
 
       const decoded = Buffer.from(cursor, "base64url").toString("utf8");
       if (Buffer.from(decoded, "utf8").toString("base64url") !== cursor) {
@@ -81,14 +85,21 @@ export class CursorPaginationService {
         ) {
           throw new Error("Unsupported legacy cursor payload");
         }
-        const position = { createdAt: new Date(legacyPayload.createdAt), id: legacyPayload.id };
+        const position = {
+          createdAt: new Date(legacyPayload.createdAt),
+          id: legacyPayload.id,
+        };
         this.assertPosition(position);
         if (position.createdAt.toISOString() !== legacyPayload.createdAt) {
           throw new Error("Non-canonical legacy cursor timestamp");
         }
         return position;
       }
-      if (payload.v !== CURSOR_VERSION || typeof payload.createdAt !== "string" || typeof payload.id !== "string") {
+      if (
+        payload.v !== CURSOR_VERSION ||
+        typeof payload.createdAt !== "string" ||
+        typeof payload.id !== "string"
+      ) {
         throw new Error("Unsupported cursor payload");
       }
 
@@ -106,7 +117,7 @@ export class CursorPaginationService {
     }
   }
 
-  applyDescendingKeyset<T>(
+  applyDescendingKeyset<T extends ObjectLiteral>(
     queryBuilder: SelectQueryBuilder<T>,
     alias: string,
     cursor?: string,
@@ -114,14 +125,16 @@ export class CursorPaginationService {
     return this.applyKeyset(queryBuilder, alias, cursor, "DESC");
   }
 
-  applyKeyset<T>(
+  applyKeyset<T extends ObjectLiteral>(
     queryBuilder: SelectQueryBuilder<T>,
     alias: string,
     cursor: string | undefined,
     direction: "ASC" | "DESC",
   ): SelectQueryBuilder<T> {
     const operator = direction === "ASC" ? ">" : "<";
-    queryBuilder.orderBy(`${alias}.createdAt`, direction).addOrderBy(`${alias}.id`, direction);
+    queryBuilder
+      .orderBy(`${alias}.createdAt`, direction)
+      .addOrderBy(`${alias}.id`, direction);
 
     if (cursor) {
       const position = this.decode(cursor);
@@ -139,7 +152,7 @@ export class CursorPaginationService {
   }
 
   /** @deprecated Prefer a domain-specific composite keyset helper. */
-  createCursorQuery<T>(
+  createCursorQuery<T extends ObjectLiteral>(
     queryBuilder: SelectQueryBuilder<T>,
     options: CursorOptions,
   ): SelectQueryBuilder<T> {
@@ -163,7 +176,7 @@ export class CursorPaginationService {
   }
 
   /** @deprecated Retained for compatibility with the existing REST utility. */
-  async paginateWithCursor<T>(
+  async paginateWithCursor<T extends ObjectLiteral>(
     repository: Repository<T>,
     options: CursorOptions,
     additionalConditions?: (qb: SelectQueryBuilder<T>) => SelectQueryBuilder<T>,

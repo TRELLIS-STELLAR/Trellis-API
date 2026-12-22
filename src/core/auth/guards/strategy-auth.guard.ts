@@ -59,13 +59,15 @@ export class StrategyAuthGuard implements CanActivate {
           throw new UnauthorizedException("API key authentication is disabled");
         const result = await strategy.authenticate({ apiKey });
         payload = await strategy.validateToken(result.token);
-      } else {
+      } else if (token) {
         payload = await this.validateTokenWithStrategies(token);
         // Other strategies share the JWT secret. Always recheck key state for API key JWTs.
         if (payload?.type === "api-key") {
           const strategy = this.strategyRegistry.get("api-key");
           payload = strategy ? await strategy.validateToken(token) : null;
         }
+      } else {
+        throw new UnauthorizedException("Access token is required");
       }
 
       if (!payload) {

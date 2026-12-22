@@ -1,22 +1,38 @@
-import { Process, Processor, OnQueueFailed, OnQueueCompleted } from '@nestjs/bull';
-import { Logger } from '@nestjs/common';
-import { Job } from 'bull';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { Notification, NotificationChannel, NotificationStatus, NotificationPriority, NotificationCategory } from '../entities/notification.entity';
-import { NotificationDeliveryLog, DeliveryStatus } from '../entities/notification-delivery-log.entity';
-import { NotificationPreference, NotificationChannelPreference, NotificationDeliveryMode } from '../entities/notification-preference.entity';
-import { NotificationChannelProvider } from '../providers/notification-channel.interface';
+import { OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
+import { Logger } from "@nestjs/common";
+import { Job } from "bullmq";
+import { InjectRepository } from "@nestjs/typeorm";
+import { Repository } from "typeorm";
+import {
+  Notification,
+  NotificationChannel,
+  NotificationStatus,
+  NotificationPriority,
+  NotificationCategory,
+} from "../entities/notification.entity";
+import {
+  NotificationDeliveryLog,
+  DeliveryStatus,
+} from "../entities/notification-delivery-log.entity";
+import {
+  NotificationPreference,
+  NotificationChannelPreference,
+  NotificationDeliveryMode,
+} from "../entities/notification-preference.entity";
+import { NotificationChannelProvider } from "../providers/notification-channel.interface";
 
 interface NotificationJobData {
   notificationId: string;
 }
 
-@Processor('notifications')
-export class NotificationProcessor {
+@Processor("notifications")
+export class NotificationProcessor extends WorkerHost {
   private readonly logger = new Logger(NotificationProcessor.name);
 
-  private providers = new Map<NotificationChannel, NotificationChannelProvider>();
+  private providers = new Map<
+    NotificationChannel,
+    NotificationChannelProvider
+  >();
 
   constructor(
     @InjectRepository(Notification)
@@ -26,7 +42,9 @@ export class NotificationProcessor {
     @InjectRepository(NotificationPreference)
     private readonly preferenceRepo: Repository<NotificationPreference>,
     // Providers injected via registerProvider
-  ) {}
+  ) {
+    super();
+  }
 
   /**
    * Register a channel provider (called by the module on init).
@@ -35,7 +53,13 @@ export class NotificationProcessor {
     this.providers.set(provider.channel, provider);
   }
 
-  @Process('process-notification')
+  async process(job: Job<NotificationJobData>): Promise<void> {
+    if (job.name !== "process-notification") {
+      throw new Error(`Unsupported notification job: ${job.name}`);
+    }
+    return this.processNotification(job);
+  }
+
   async processNotification(job: Job<NotificationJobData>): Promise<void> {
     const { notificationId } = job.data;
     this.logger.log(`Processing notification: ${notificationId}`);
@@ -80,7 +104,10 @@ export class NotificationProcessor {
       let bypassedUserPreference = false;
 
       // Skip if the user has disabled this channel, UNLESS it's a mandatory alert
-      if (preference && preference.preference === NotificationChannelPreference.DISABLED) {
+      if (
+        preference &&
+        preference.preference === NotificationChannelPreference.DISABLED
+      ) {
         if (!isMandatory) {
           this.logger.debug(
             `Skipping ${channel} for user ${notification.userId}: channel disabled`,
@@ -95,22 +122,30 @@ export class NotificationProcessor {
       }
 
       // Routine notifications are collected by NotificationDigestService.
-      const digestMode = preference?.deliveryMode === NotificationDeliveryMode.DAILY_DIGEST ||
+      const digestMode =
+        preference?.deliveryMode === NotificationDeliveryMode.DAILY_DIGEST ||
         preference?.deliveryMode === NotificationDeliveryMode.WEEKLY_SUMMARY ||
         preference?.preference === NotificationChannelPreference.DIGEST;
       if (digestMode && !isMandatory && !notification.metadata?.isDigest) {
-        await this.notificationRepo.update(notificationId, { status: NotificationStatus.SCHEDULED });
+        await this.notificationRepo.update(notificationId, {
+          status: NotificationStatus.SCHEDULED,
+        });
         continue;
       }
 
       // Check quiet hours (mandatory alerts bypass quiet hours)
-      if (!isMandatory && preference?.quietHoursStart !== null && preference?.quietHoursEnd !== null) {
+      if (
+        !isMandatory &&
+        preference &&
+        preference.quietHoursStart != null &&
+        preference.quietHoursEnd != null
+      ) {
         const userHour = this.getUserLocalHour(preference.timezone);
-        if (userHour !== null &&
-          preference.quietHoursStart !== null &&
-          preference.quietHoursEnd !== null &&
+        if (
+          userHour !== null &&
           userHour >= preference.quietHoursStart &&
-          userHour < preference.quietHoursEnd) {
+          userHour < preference.quietHoursEnd
+        ) {
           this.logger.debug(
             `Skipping ${channel} for user ${notification.userId}: quiet hours`,
           );
@@ -119,8 +154,12 @@ export class NotificationProcessor {
       }
 
       // Check minimum priority (mandatory alerts bypass minimum priority filter)
-      if (!isMandatory && preference?.minPriority && preference.minPriority !== 'low') {
-        const priorityOrder = ['low', 'normal', 'high', 'critical'];
+      if (
+        !isMandatory &&
+        preference?.minPriority &&
+        preference.minPriority !== "low"
+      ) {
+        const priorityOrder = ["low", "normal", "high", "critical"];
         const minIdx = priorityOrder.indexOf(preference.minPriority);
         const notifIdx = priorityOrder.indexOf(notification.priority);
         if (notifIdx < minIdx) {
@@ -141,7 +180,10 @@ export class NotificationProcessor {
       // Resolve recipient address from preferences (or fallback for mandatory alerts)
       let recipientAddress = this.resolveRecipientAddress(preference, channel);
       if (!recipientAddress && isMandatory) {
-        recipientAddress = await this.resolveMandatoryFallbackRecipient(notification.userId, channel);
+        recipientAddress = await this.resolveMandatoryFallbackRecipient(
+          notification.userId,
+          channel,
+        );
       }
 
       if (!recipientAddress) {
@@ -151,17 +193,18 @@ export class NotificationProcessor {
         continue;
       }
 
-      // A Bull retry can run after the provider accepted the request but before
+      // A BullMQ retry can run after the provider accepted the request but before
       // this worker persisted its result.  Never re-send a channel with a
       // terminal successful log; use the same failed log for a genuine retry.
       // This preserves the existing delivery-log contract while making retries
       // idempotent for the normal crash/retry path.
-      const previousLog = typeof this.deliveryLogRepo.findOne === 'function'
-        ? await this.deliveryLogRepo.findOne({
-            where: { notificationId, channel },
-            order: { createdAt: 'DESC' },
-          })
-        : null;
+      const previousLog =
+        typeof this.deliveryLogRepo.findOne === "function"
+          ? await this.deliveryLogRepo.findOne({
+              where: { notificationId, channel },
+              order: { createdAt: "DESC" },
+            })
+          : null;
       if (
         previousLog?.status === DeliveryStatus.SENT ||
         previousLog?.status === DeliveryStatus.DELIVERED
@@ -174,16 +217,21 @@ export class NotificationProcessor {
 
       const savedLog = previousLog
         ? previousLog
-        : await this.deliveryLogRepo.save(this.deliveryLogRepo.create({
-            notificationId,
-            userId: notification.userId,
-            channel,
-            status: DeliveryStatus.PENDING,
-            maxAttempts: notification.maxAttempts,
-            providerResponse: bypassedUserPreference
-              ? { bypassedUserPreference: true, bypassReason: 'MANDATORY_ALERT' }
-              : undefined,
-          }));
+        : await this.deliveryLogRepo.save(
+            this.deliveryLogRepo.create({
+              notificationId,
+              userId: notification.userId,
+              channel,
+              status: DeliveryStatus.PENDING,
+              maxAttempts: notification.maxAttempts,
+              providerResponse: bypassedUserPreference
+                ? {
+                    bypassedUserPreference: true,
+                    bypassReason: "MANDATORY_ALERT",
+                  }
+                : undefined,
+            }),
+          );
 
       await this.deliveryLogRepo.update(savedLog.id, {
         status: DeliveryStatus.PENDING,
@@ -210,8 +258,10 @@ export class NotificationProcessor {
           provider: result.provider,
           providerResponse: result.providerResponse,
           errorMessage: result.errorMessage,
-          sentAt: result.status === DeliveryStatus.SENT ? new Date() : undefined,
-          deliveredAt: result.status === DeliveryStatus.DELIVERED ? new Date() : undefined,
+          sentAt:
+            result.status === DeliveryStatus.SENT ? new Date() : undefined,
+          deliveredAt:
+            result.status === DeliveryStatus.DELIVERED ? new Date() : undefined,
         });
       } catch (error) {
         await this.deliveryLogRepo.update(savedLog.id, {
@@ -225,10 +275,14 @@ export class NotificationProcessor {
     const allLogs = await this.deliveryLogRepo.find({
       where: { notificationId },
     });
-    const allDelivered = allLogs.length > 0 && allLogs.every(l =>
-      l.status === DeliveryStatus.DELIVERED || l.status === DeliveryStatus.SENT,
-    );
-    const anyFailed = allLogs.some(l => l.status === DeliveryStatus.FAILED);
+    const allDelivered =
+      allLogs.length > 0 &&
+      allLogs.every(
+        (l) =>
+          l.status === DeliveryStatus.DELIVERED ||
+          l.status === DeliveryStatus.SENT,
+      );
+    const anyFailed = allLogs.some((l) => l.status === DeliveryStatus.FAILED);
 
     const newStatus = allDelivered
       ? NotificationStatus.DELIVERED
@@ -243,16 +297,22 @@ export class NotificationProcessor {
     });
   }
 
-  @OnQueueFailed()
-  onJobFailed(job: Job<NotificationJobData>, error: Error): void {
+  @OnWorkerEvent("failed")
+  onJobFailed(job: Job<NotificationJobData> | undefined, error: Error): void {
+    if (!job) {
+      this.logger.error(`Notification worker failed: ${error.message}`);
+      return;
+    }
     this.logger.error(
       `Notification job ${job.id} failed for ${job.data.notificationId}: ${error.message}`,
     );
   }
 
-  @OnQueueCompleted()
+  @OnWorkerEvent("completed")
   onJobCompleted(job: Job<NotificationJobData>): void {
-    this.logger.log(`Notification job ${job.id} completed for ${job.data.notificationId}`);
+    this.logger.log(
+      `Notification job ${job.id} completed for ${job.data.notificationId}`,
+    );
   }
 
   private resolveRecipientAddress(
@@ -296,8 +356,8 @@ export class NotificationProcessor {
     if (!timezone) return null;
     try {
       const now = new Date();
-      const formatter = new Intl.DateTimeFormat('en-US', {
-        hour: 'numeric',
+      const formatter = new Intl.DateTimeFormat("en-US", {
+        hour: "numeric",
         hour12: false,
         timeZone: timezone,
       });

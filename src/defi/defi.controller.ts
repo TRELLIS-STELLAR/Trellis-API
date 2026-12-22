@@ -14,14 +14,18 @@ import {
 } from "@nestjs/common";
 import { PositionTrackingService } from "./services/position-tracking.service";
 import { YieldOptimizationService } from "./services/yield-optimization.service";
-import { RiskAssessmentService } from "./services/risk-assessment.service";
+import {
+  RiskAssessmentService,
+  StressScenario,
+} from "./services/risk-assessment.service";
 import { TransactionOptimizationService } from "./services/transaction-optimization.service";
 import { StakingService } from "./services/staking.service";
+import { PositionStatus } from "./entities/defi-position.entity";
+import { StrategyType } from "./entities/defi-yield-strategy.entity";
 import {
   CreateDeFiPositionDto,
   UpdateDeFiPositionDto,
   CreateDeFiTransactionDto,
-  SimulateTransactionDto,
   ExecuteTransactionDto,
   ClaimRewardsDto,
   WithdrawDeFiPositionDto,
@@ -35,7 +39,6 @@ import {
   CompoundRewardsDto,
   CompoundingPlanDto,
   TriggerAutoCompoundDto,
-  StrategyPerformanceDto,
 } from "./dto/yield-strategy.dto";
 import { StakeDto, UnstakeDto, AutoCompoundConfigDto } from "./dto/staking.dto";
 import { JwtAuthGuard } from "src/core/auth/jwt.guard";
@@ -131,11 +134,11 @@ export class DeFiController {
   async getPositions(
     @CurrentUser() user: User,
     @Query("protocol") protocol?: string,
-    @Query("status") status?: string,
+    @Query("status") status?: PositionStatus,
   ) {
     return this.positionTrackingService.getUserPositions(user.id, {
-      protocol: protocol as any,
-      status: status as any,
+      protocol,
+      status,
     });
   }
 
@@ -155,8 +158,8 @@ export class DeFiController {
 
   @Put("positions/:positionId")
   async updatePosition(
-    @Param("positionId") positionId: string,
-    @Body() dto: UpdateDeFiPositionDto,
+    @Param("positionId") _positionId: string,
+    @Body() _dto: UpdateDeFiPositionDto,
   ) {
     // Implementation would update position settings
     return { success: true, message: "Position updated" };
@@ -185,7 +188,7 @@ export class DeFiController {
   @Post("risk/stress-test/:positionId")
   async stressTestPosition(
     @Param("positionId") positionId: string,
-    @Body("scenarios") scenarios: any[],
+    @Body("scenarios") scenarios: StressScenario[],
   ) {
     return this.riskAssessmentService.stressTestPosition(positionId, scenarios);
   }
@@ -195,7 +198,7 @@ export class DeFiController {
   @Post("transactions")
   @HttpCode(HttpStatus.CREATED)
   async createTransaction(
-    @CurrentUser() user: User,
+    @CurrentUser() _user: User,
     @Body() dto: CreateDeFiTransactionDto,
   ) {
     return this.positionTrackingService.recordTransaction(dto.position_id, dto);
@@ -252,12 +255,12 @@ export class DeFiController {
 
   @Post("rewards/claim")
   @HttpCode(HttpStatus.OK)
-  async claimRewards(@CurrentUser() user: User, @Body() dto: ClaimRewardsDto) {
+  async claimRewards(@CurrentUser() _user: User, @Body() dto: ClaimRewardsDto) {
     return this.positionTrackingService.claimYield(dto.position_id, []);
   }
 
   @Post("positions/:positionId/claim-rewards")
-  async claimPositionRewards(@Param("positionId") positionId: string) {
+  async claimPositionRewards(@Param("positionId") _positionId: string) {
     // Would fetch unclaimed yields and claim them
     return { success: true, message: "Rewards claimed" };
   }
@@ -265,7 +268,7 @@ export class DeFiController {
   // ==================== Yield Strategies ====================
 
   @Get("strategies")
-  async getStrategies(@CurrentUser() user: User) {
+  async getStrategies(@CurrentUser() _user: User) {
     // Implementation would fetch user's strategies
     return [];
   }
@@ -288,15 +291,15 @@ export class DeFiController {
   }
 
   @Get("strategies/:strategyId")
-  async getStrategy(@Param("strategyId") strategyId: string) {
+  async getStrategy(@Param("strategyId") _strategyId: string) {
     // Would fetch specific strategy
     return {};
   }
 
   @Put("strategies/:strategyId")
   async updateStrategy(
-    @Param("strategyId") strategyId: string,
-    @Body() dto: UpdateYieldStrategyDto,
+    @Param("strategyId") _strategyId: string,
+    @Body() _dto: UpdateYieldStrategyDto,
   ) {
     return { success: true, message: "Strategy updated" };
   }
@@ -304,7 +307,7 @@ export class DeFiController {
   @Post("strategies/:strategyId/rebalance")
   async rebalanceStrategy(
     @Param("strategyId") strategyId: string,
-    @Body() dto: RebalanceStrategyDto,
+    @Body() _dto: RebalanceStrategyDto,
   ) {
     return this.yieldOptimizationService.rebalanceStrategy(strategyId);
   }
@@ -312,7 +315,7 @@ export class DeFiController {
   @Post("strategies/:strategyId/compound")
   async compoundStrategy(
     @Param("strategyId") strategyId: string,
-    @Body() dto: CompoundRewardsDto,
+    @Body() _dto: CompoundRewardsDto,
   ) {
     return this.yieldOptimizationService.autoCompoundRewards(strategyId);
   }
@@ -351,15 +354,15 @@ export class DeFiController {
 
   @Get("strategies/:strategyId/performance")
   async getStrategyPerformance(
-    @Param("strategyId") strategyId: string,
-    @Query("days") days: number = 30,
+    @Param("strategyId") _strategyId: string,
+    @Query("days") _days: number = 30,
   ) {
     // Would fetch and calculate performance metrics
     return {};
   }
 
   @Delete("strategies/:strategyId")
-  async deleteStrategy(@Param("strategyId") strategyId: string) {
+  async deleteStrategy(@Param("strategyId") _strategyId: string) {
     return { success: true, message: "Strategy deleted" };
   }
 
@@ -371,7 +374,10 @@ export class DeFiController {
     @Query("chain") chain: string = DEFAULT_YIELD_CHAIN,
   ) {
     const tokenList = tokens
-      ? tokens.split(",").map((token) => token.trim()).filter(Boolean)
+      ? tokens
+          .split(",")
+          .map((token) => token.trim())
+          .filter(Boolean)
       : [...DEFAULT_YIELD_TOKENS];
     const cacheArgs = yieldOpportunityCacheArgs(chain, tokenList);
     const cached = await this.cache.get<Record<string, YieldOpportunity[]>>(
@@ -380,10 +386,11 @@ export class DeFiController {
     );
     if (cached !== null) return cached;
 
-    const opportunities = await this.yieldOptimizationService.findHighestYieldOpportunities(
-      [...new Set(tokenList.map((token) => token.toUpperCase()))],
-      cacheArgs[0],
-    );
+    const opportunities =
+      await this.yieldOptimizationService.findHighestYieldOpportunities(
+        [...new Set(tokenList.map((token) => token.toUpperCase()))],
+        cacheArgs[0],
+      );
     const response = Object.fromEntries(opportunities);
     await this.cache.set(
       YIELD_OPPORTUNITY_CACHE_NAMESPACE,
@@ -398,7 +405,7 @@ export class DeFiController {
   async optimizeYieldAllocation(
     @CurrentUser() user: User,
     @Query("capital") capital: number,
-    @Query("strategy") strategy: string,
+    @Query("strategy") strategy: StrategyType,
     @Body("tokens") tokens: string[],
   ) {
     if (!capital || capital <= 0) {
@@ -408,7 +415,7 @@ export class DeFiController {
     return this.yieldOptimizationService.optimizeYieldAllocation(
       user.id,
       capital,
-      strategy as any,
+      strategy,
       {
         preferredTokens: tokens,
       },
@@ -419,15 +426,15 @@ export class DeFiController {
 
   @Post("positions/:positionId/withdraw")
   async withdrawFromPosition(
-    @Param("positionId") positionId: string,
-    @Body() dto: WithdrawDeFiPositionDto,
+    @Param("positionId") _positionId: string,
+    @Body() _dto: WithdrawDeFiPositionDto,
   ) {
     return { success: true, message: "Withdrawal initiated" };
   }
 
   @Post("positions/:positionId/emergency-exit")
   async emergencyExit(
-    @Param("positionId") positionId: string,
+    @Param("positionId") _positionId: string,
     @Body() dto: EmergencyExitDto,
   ) {
     return this.transactionOptimizationService.optimizeEmergencyExit(
@@ -466,7 +473,11 @@ export class DeFiController {
       user.id,
     );
 
-    const alerts: any[] = [];
+    const alerts: Array<{
+      severity: "CRITICAL" | "HIGH";
+      message: string;
+      action_required: boolean;
+    }> = [];
 
     if (riskMonitoring.criticalRisks > 0) {
       alerts.push({

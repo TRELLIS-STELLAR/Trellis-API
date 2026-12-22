@@ -13,12 +13,14 @@
  * Issue: #64
  */
 
+import * as semver from "semver";
+
 export type TransformFn<T = Record<string, unknown>> = (record: T) => T;
 
 export interface CompatibilityTransform<T = Record<string, unknown>> {
   entity: string;
   fromVersion: string; // semver range of the *stored* schema
-  toVersion: string;   // the version produced after transform
+  toVersion: string; // the version produced after transform
   direction: "read" | "write";
   transform: TransformFn<T>;
   /** Short human-readable description for documentation / introspection. */
@@ -118,7 +120,8 @@ registerTransform({
   fromVersion: "^0.x",
   toVersion: "1.0.0",
   direction: "read",
-  description: 'Rename `createdDate` (epoch ms) → `createdAt` (ISO string) for Portfolio v0→v1',
+  description:
+    "Rename `createdDate` (epoch ms) → `createdAt` (ISO string) for Portfolio v0→v1",
   transform: (record: Record<string, unknown>) => {
     if (
       Object.prototype.hasOwnProperty.call(record, "createdDate") &&
@@ -148,7 +151,8 @@ registerTransform({
   fromVersion: "^0.x",
   toVersion: "1.0.0",
   direction: "read",
-  description: "Normalise legacy lowercase `role` field to UPPERCASE canonical form",
+  description:
+    "Normalise legacy lowercase `role` field to UPPERCASE canonical form",
   transform: (record: Record<string, unknown>) => {
     if (typeof record.role === "string") {
       return { ...record, role: record.role.toUpperCase() };

@@ -7,20 +7,28 @@ import {
   Body,
   UseGuards,
   HttpCode,
-  NotFoundException,
   ForbiddenException,
   Req,
 } from "@nestjs/common";
 import { ReleaseChecklistService } from "./release-checklist.service";
-import {
-  ReleaseChecklist,
-  CheckStatus,
-} from "./release-checklist";
+import { ReleaseChecklist, CheckStatus } from "./release-checklist";
 import { JwtAuthGuard } from "../../core/auth/guards/jwt-auth.guard";
 import { RolesGuard } from "../guard/roles.guard";
 import { Roles } from "../guard/roles.decorator";
 import { Role } from "../guard/roles.enum";
-import { AutomatedVerificationPayload } from "./release-readiness.types";
+import {
+  AutomatedVerificationPayload,
+  ReleaseAuditEntry,
+  ReleaseReadinessEvaluation,
+  SchemaColumnSpec,
+} from "./release-readiness.types";
+import {
+  RecoveryEvidence,
+  ReleaseGateOptions,
+  ReleaseGateWaiver,
+  RollbackRehearsalEvidence,
+  TestSuiteEvidence,
+} from "./release-gate";
 import {
   buildReproducibleReleaseArtifact,
   verifyReleaseArtifact,
@@ -29,6 +37,17 @@ import {
   VerifyArtifactOptions,
   ArtifactVerificationReport,
 } from "./reproducible-artifact";
+
+interface AuthenticatedActorRequest {
+  user?: {
+    email?: string;
+    id?: string;
+  };
+}
+
+type ReadinessSummary = ReturnType<
+  ReleaseChecklistService["getReadinessSummary"]
+>;
 
 /**
  * REST endpoints for release readiness checklist management.
@@ -57,8 +76,8 @@ export class ReleaseChecklistController {
       title: string;
       files: string[];
     },
-    @Req() req?: any,
-  ): { checklist: ReleaseChecklist; summary: any } {
+    @Req() req?: AuthenticatedActorRequest,
+  ): { checklist: ReleaseChecklist; summary: ReadinessSummary } {
     const actor = req?.user?.email || req?.user?.id || "admin";
     const checklist = this.checklistService.createChecklist(
       dto.prNumber,
@@ -93,10 +112,10 @@ export class ReleaseChecklistController {
    */
   @Get(":prNumber")
   getChecklistStatus(@Param("prNumber") prNumber: string): {
-    checklist: any;
-    summary: any;
+    checklist: ReleaseChecklist | null;
+    summary: ReadinessSummary | null;
     markdown: string;
-    auditHistory?: any[];
+    auditHistory?: ReleaseAuditEntry[];
   } {
     const checklist = this.checklistService.getChecklist(prNumber);
     if (!checklist) {
@@ -128,8 +147,8 @@ export class ReleaseChecklistController {
   async verifyReadiness(
     @Param("prNumber") prNumber: string,
     @Body() dto: AutomatedVerificationPayload,
-    @Req() req?: any,
-  ): Promise<any> {
+    @Req() req?: AuthenticatedActorRequest,
+  ): Promise<ReleaseReadinessEvaluation> {
     const actor = req?.user?.email || req?.user?.id || "admin";
     return this.checklistService.runAutomatedVerification(prNumber, dto, actor);
   }
@@ -145,14 +164,14 @@ export class ReleaseChecklistController {
     @Body()
     dto: {
       migrations?: Array<{ filename: string; content: string }>;
-      schemaChanges?: any[];
-      recovery?: any;
-      rollback?: any;
-      tests?: any;
-      waivers?: any[];
-      options?: any;
+      schemaChanges?: SchemaColumnSpec[];
+      recovery?: RecoveryEvidence;
+      rollback?: RollbackRehearsalEvidence;
+      tests?: { requiredSuites: string[]; suites: TestSuiteEvidence[] };
+      waivers?: ReleaseGateWaiver[];
+      options?: ReleaseGateOptions;
     },
-    @Req() req?: any,
+    @Req() req?: AuthenticatedActorRequest,
   ) {
     const actor = req?.user?.email || req?.user?.id || "admin";
     return this.checklistService.evaluateMigrationAndRecoveryGate(
@@ -188,8 +207,8 @@ export class ReleaseChecklistController {
       waiverApprovedBy?: string;
       notes?: string;
     },
-    @Req() req?: any,
-  ): { status: string; message: string; checklist?: any } {
+    @Req() req?: AuthenticatedActorRequest,
+  ): { status: string; message: string; checklist?: ReleaseChecklist } {
     const actor = req?.user?.email || req?.user?.id || "admin";
     const checklist = this.checklistService.getChecklist(prNumber);
     if (!checklist) {
@@ -222,7 +241,7 @@ export class ReleaseChecklistController {
     @Param("prNumber") prNumber: string,
     @Param("checkId") checkId: string,
     @Body() dto: { reason: string; approvedBy: string },
-  ): { status: string; message: string; checklist?: any } {
+  ): { status: string; message: string; checklist?: ReleaseChecklist } {
     const checklist = this.checklistService.getChecklist(prNumber);
     if (!checklist) {
       return {
@@ -231,7 +250,12 @@ export class ReleaseChecklistController {
       };
     }
 
-    this.checklistService.waiveCheck(checklist, checkId, dto.reason, dto.approvedBy);
+    this.checklistService.waiveCheck(
+      checklist,
+      checkId,
+      dto.reason,
+      dto.approvedBy,
+    );
 
     return {
       status: "success",
@@ -262,12 +286,19 @@ export class ReleaseChecklistController {
 
     const check = this.checklistService.canApproveRelease(checklist);
     if (!check.canApprove) {
-      throw new ForbiddenException(`Release approval rejected: ${check.reason}`);
+      throw new ForbiddenException(
+        `Release approval rejected: ${check.reason}`,
+      );
     }
 
-    const approved = this.checklistService.approveRelease(checklist, dto.approvedBy);
+    const approved = this.checklistService.approveRelease(
+      checklist,
+      dto.approvedBy,
+    );
     if (!approved) {
-      throw new ForbiddenException("Release approval rejected: checklist has blocking issues");
+      throw new ForbiddenException(
+        "Release approval rejected: checklist has blocking issues",
+      );
     }
 
     return {
@@ -283,7 +314,9 @@ export class ReleaseChecklistController {
    */
   @Post("artifact/build")
   @HttpCode(201)
-  buildArtifact(@Body() dto: BuildArtifactOptions): ReproducibleReleaseManifest {
+  buildArtifact(
+    @Body() dto: BuildArtifactOptions,
+  ): ReproducibleReleaseManifest {
     return buildReproducibleReleaseArtifact(dto);
   }
 

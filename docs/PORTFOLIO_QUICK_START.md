@@ -5,7 +5,7 @@
 1. **Install dependencies** (if not already installed):
 ```bash
 npm install numeric
-npm install @nestjs/bull bull
+npm install @nestjs/bullmq bullmq
 ```
 
 2. **Run database migrations**:

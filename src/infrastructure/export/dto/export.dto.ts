@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
-import { IsString, IsOptional, IsEnum, IsUUID, IsObject, MaxLength, MinLength } from "class-validator";
+import { IsString, IsOptional, IsEnum, IsObject, IsArray, MaxLength, IsInt, Min } from "class-validator";
 
 export enum ExportFormat {
   JSON = "json",
@@ -52,6 +52,13 @@ export class CreateExportDto {
   @IsObject()
   filters?: Record<string, any>;
 
+  @ApiPropertyOptional({ description: "Optional field allow-list for privacy-safe exports", type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  @MaxLength(100, { each: true })
+  fields?: string[];
+
   @ApiPropertyOptional({
     description: "Retention period in days before the export expires",
     default: 7,
@@ -60,6 +67,8 @@ export class CreateExportDto {
     maximum: 90,
   })
   @IsOptional()
+  @IsInt()
+  @Min(1)
   retentionDays?: number;
 }
 

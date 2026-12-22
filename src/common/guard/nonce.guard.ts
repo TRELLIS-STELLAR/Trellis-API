@@ -113,20 +113,30 @@ export class NonceGuard implements CanActivate {
   private readonly logger = new Logger(NonceGuard.name);
   private readonly redis: Redis | null;
   private readonly ttlSeconds: number;
-  private readonly memoryNonces = new Map<string, { nonce: string; expiresAt: number }>();
+  private readonly memoryNonces = new Map<
+    string,
+    { nonce: string; expiresAt: number }
+  >();
 
   constructor(
     @Optional() @Inject(CACHE_REDIS_CLIENT) redis?: Redis | null,
-    ttlSeconds?: number,
+    @Optional() ttlSeconds?: number,
   ) {
     this.redis = redis ?? null;
     this.ttlSeconds = resolveNonceTtlSeconds(ttlSeconds);
 
     if (!this.redis) {
-      this.logger.warn(
+      const message =
         "No Redis client configured — nonce replay protection is limited to this process. " +
-          "Set REDIS_URL before running more than one API node.",
-      );
+        "Set REDIS_URL before running more than one API node.";
+
+      if (process.env.NODE_ENV === "production") {
+        this.logger.error(
+          `[PRODUCTION] ${message} Replay protection is NOT shared across replicas.`,
+        );
+      } else {
+        this.logger.warn(message);
+      }
     }
   }
 
@@ -239,7 +249,8 @@ export class NonceGuard implements CanActivate {
    * compare equal to a different one.
    */
   private parseNonce(value: unknown): bigint {
-    const raw = typeof value === "number" ? String(value) : String(value).trim();
+    const raw =
+      typeof value === "number" ? String(value) : String(value).trim();
 
     if (!/^\d+$/.test(raw)) {
       throw new BadRequestException("Nonce must be a non-negative integer");
@@ -271,7 +282,11 @@ function normalizeLuaReply(raw: unknown): [number, string] {
 }
 
 function resolveNonceTtlSeconds(override?: number): number {
-  if (typeof override === "number" && Number.isFinite(override) && override > 0) {
+  if (
+    typeof override === "number" &&
+    Number.isFinite(override) &&
+    override > 0
+  ) {
     return Math.floor(override);
   }
 

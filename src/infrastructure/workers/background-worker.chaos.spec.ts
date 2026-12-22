@@ -1,19 +1,19 @@
 /**
  * Chaos tests for the background worker pipeline.
  *
- * The background worker accepts jobs from a Bull queue and executes them.
+ * The background worker accepts jobs from a BullMQ queue and executes them.
  * This suite covers the failure modes that cause ghost jobs, double execution,
  * or silent data loss:
  *
- *  - Process kill between job dequeue and handler start → job re-queued by Bull
+ *  - Process kill between job dequeue and handler start → job re-queued by BullMQ
  *  - Process kill after handler completes but before acknowledgement → job
  *    re-delivered; handler must be idempotent
- *  - Job processing fails transiently → Bull retries up to maxAttempts
+ *  - Job processing fails transiently → BullMQ retries up to maxAttempts
  *  - Persistent failure after all retries → job moves to dead-letter queue
  *  - Stale job data read (cached payload) → worker uses fresh payload from DB
  *  - Concurrent processing of the same job ID → only one execution completes
  *
- * All tests use the fault-injection harness. No real Bull instance, no real
+ * All tests use the fault-injection harness. No real BullMQ instance, no real
  * database, no wall-clock waits.
  *
  * Issue: #207
@@ -103,7 +103,7 @@ class BackgroundWorker {
     return (await this.repo.save(job)) as Job<P>;
   }
 
-  /** Execute a single job. Mirrors what a Bull @Process() handler does. */
+  /** Execute a single job to mirror BullMQ worker processing. */
   async process(jobId: string): Promise<void> {
     const job = await this.repo.findOne({ where: { id: jobId } });
     if (!job) return;
@@ -155,7 +155,7 @@ class BackgroundWorker {
       return;
     }
 
-    // Back to pending for the next Bull retry
+    // Back to pending for the next BullMQ retry
     job.status = JobStatus.PENDING;
     await this.repo.save(job);
   }

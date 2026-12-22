@@ -33,6 +33,7 @@ import { SkipKyc } from "src/common/decorators/skip-kyc.decorator";
 @ApiResponse({ status: 401, description: "Authentication required" })
 @ApiResponse({ status: 403, description: "Administrator role required" })
 @Roles(Role.ADMIN)
+@SkipKyc()
 @Controller("modules")
 export class ModuleRegistryController {
   constructor(private readonly registryService: ModuleRegistryService) {}

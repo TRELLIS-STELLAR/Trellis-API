@@ -6,15 +6,14 @@ import {
   UnauthorizedException,
   Logger,
   Optional,
-  Inject,
   OnModuleDestroy,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
-import * as speakeasy from "speakeasy";
+import { verify as verifyTotp } from "otplib";
 import { EnhancedAuthService } from "../enhanced-auth.service";
 import { User } from "src/core/user/entities/user.entity";
-import { TwoFactorAuth, TwoFactorStatus } from "../entities/auth.entity";
+import { TwoFactorAuth } from "../entities/auth.entity";
 
 interface AuthenticatedPrincipal {
   id?: string;
@@ -92,8 +91,8 @@ export class AdminTwoFactorGuard implements CanActivate, OnModuleDestroy {
     const request = context.switchToHttp().getRequest<{
       user?: AuthenticatedPrincipal;
       headers?: Record<string, string | string[] | undefined>;
-      body?: Record<string, any>;
-      query?: Record<string, any>;
+      body?: Record<string, unknown>;
+      query?: Record<string, unknown>;
     }>();
     const user = request.user;
 
@@ -178,9 +177,10 @@ export class AdminTwoFactorGuard implements CanActivate, OnModuleDestroy {
       try {
         const exists = await this.redisClient.exists(cacheKey);
         if (exists > 0) return true;
-      } catch (err: any) {
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
         this.logger.error(
-          `Redis TOTP replay lookup failed for ${cacheKey}, checking local cache: ${err?.message}`,
+          `Redis TOTP replay lookup failed for ${cacheKey}, checking local cache: ${message}`,
         );
       }
     }
@@ -206,9 +206,10 @@ export class AdminTwoFactorGuard implements CanActivate, OnModuleDestroy {
     if (this.redisClient) {
       try {
         await this.redisClient.set(cacheKey, "1", "EX", ttlSeconds);
-      } catch (err: any) {
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
         this.logger.error(
-          `Redis TOTP mark used failed for ${cacheKey}, falling back to local: ${err?.message}`,
+          `Redis TOTP mark used failed for ${cacheKey}, falling back to local: ${message}`,
         );
       }
     }
@@ -224,9 +225,9 @@ export class AdminTwoFactorGuard implements CanActivate, OnModuleDestroy {
   ): Promise<boolean> {
     if (
       this.enhancedAuthService &&
-      typeof (this.enhancedAuthService as any).validateTotpToken === "function"
+      typeof this.enhancedAuthService.validateTotpToken === "function"
     ) {
-      const res = await (this.enhancedAuthService as any).validateTotpToken(
+      const res = await this.enhancedAuthService.validateTotpToken(
         userId,
         token,
         window,
@@ -240,12 +241,12 @@ export class AdminTwoFactorGuard implements CanActivate, OnModuleDestroy {
       });
       if (!twoFactor || !twoFactor.secret) return false;
 
-      return speakeasy.totp.verify({
+      const result = await verifyTotp({
         secret: twoFactor.secret,
-        encoding: "base32",
         token,
-        window,
+        epochTolerance: window * 30,
       });
+      return result.valid;
     }
 
     return false;
@@ -253,8 +254,8 @@ export class AdminTwoFactorGuard implements CanActivate, OnModuleDestroy {
 
   private extractTotpToken(request: {
     headers?: Record<string, string | string[] | undefined>;
-    body?: Record<string, any>;
-    query?: Record<string, any>;
+    body?: Record<string, unknown>;
+    query?: Record<string, unknown>;
   }): string | null {
     const headers = request.headers || {};
     const headerToken =

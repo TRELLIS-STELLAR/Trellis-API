@@ -9,6 +9,7 @@ import { SubmitterService } from "./services/submitter.service";
 import { SubmissionBatchService } from "./services/submission-batch.service";
 import { SubmissionVerifierService } from "./submission-verifier.service";
 import { PriceFeedService } from "./services/price-feed.service";
+import { OracleBatchSignatureVerifierService } from "./services/oracle-batch-signature-verifier.service";
 import { PriceFeedController } from "./price-feed.controller";
 import { SignedPayload } from "./entities/signed-payload.entity";
 import { SubmissionNonce } from "./entities/submission-nonce.entity";
@@ -48,6 +49,7 @@ import { StellarOracleAdapter } from "./services/stellar-oracle.adapter";
     SubmitterService,
     SubmissionBatchService,
     SubmissionVerifierService,
+    OracleBatchSignatureVerifierService,
     PriceFeedService,
   ],
   exports: [
@@ -58,6 +60,7 @@ import { StellarOracleAdapter } from "./services/stellar-oracle.adapter";
     SubmitterService,
     SubmissionBatchService,
     SubmissionVerifierService,
+    OracleBatchSignatureVerifierService,
     PriceFeedService,
   ],
 })

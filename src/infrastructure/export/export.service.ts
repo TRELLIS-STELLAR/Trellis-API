@@ -38,7 +38,7 @@ export class ExportService {
       scope: dto.scope,
       format: dto.format || "json",
       schemaVersion: dto.schemaVersion || "1.0.0",
-      filters: dto.filters || {},
+      filters: { ...(dto.filters || {}), ...(dto.fields ? { fields: dto.fields } : {}) },
       status: ExportStatus.PENDING,
       expiresAt,
     });
@@ -86,6 +86,7 @@ export class ExportService {
       const data = await this.extractData(exportRecord);
       const sanitized = this.applyPrivacyFilters(data, exportRecord.scope, {
         isOwner: true,
+        requestedFields: (exportRecord.filters as any)?.fields,
         ...context,
       });
       const content = this.serialize(sanitized, exportRecord.format);

@@ -8,6 +8,7 @@ import {
   Request,
   HttpCode,
   HttpStatus,
+  UnauthorizedException,
 } from "@nestjs/common";
 import {
   ApiTags,
@@ -17,6 +18,7 @@ import {
   ApiQuery,
 } from "@nestjs/swagger";
 import { GrantfoxOAuthService } from "./services/grantfox-oauth.service";
+import { AuthenticatedHttpRequest } from "./strategies/interfaces/auth-strategy.interface";
 import { JwtAuthGuard } from "./jwt.guard";
 import { Public } from "src/common/decorators/public.decorator";
 import {
@@ -33,9 +35,7 @@ import {
 @ApiTags("Grantfox OAuth2 SSO")
 @Controller("auth/grantfox")
 export class GrantfoxController {
-  constructor(
-    private readonly grantfoxOAuthService: GrantfoxOAuthService,
-  ) {}
+  constructor(private readonly grantfoxOAuthService: GrantfoxOAuthService) {}
 
   /**
    * Start the Grantfox OAuth2 Authorization Code flow with PKCE.
@@ -102,17 +102,20 @@ export class GrantfoxController {
       },
     },
   })
-  @ApiResponse({ status: 400, description: "Invalid authorization code or state" })
+  @ApiResponse({
+    status: 400,
+    description: "Invalid authorization code or state",
+  })
   @ApiResponse({ status: 401, description: "Token exchange failed" })
   async handleCallback(
     @Body() dto: GrantfoxCallbackDto,
-    @Request() req,
+    @Request() req: AuthenticatedHttpRequest,
   ) {
     return this.grantfoxOAuthService.handleCallback(
       dto.code,
       dto.state,
-      req.ip,
-      req.headers["user-agent"],
+      req.ip ?? "unknown",
+      req.headers?.["user-agent"],
     );
   }
 
@@ -144,8 +147,14 @@ export class GrantfoxController {
     },
   })
   @ApiResponse({ status: 401, description: "Invalid or expired refresh token" })
-  async refreshToken(@Body() dto: GrantfoxRefreshDto, @Request() req) {
-    return this.grantfoxOAuthService.refreshToken(dto.refreshToken, req.ip);
+  async refreshToken(
+    @Body() dto: GrantfoxRefreshDto,
+    @Request() req: AuthenticatedHttpRequest,
+  ) {
+    return this.grantfoxOAuthService.refreshToken(
+      dto.refreshToken,
+      req.ip ?? "unknown",
+    );
   }
 
   /**
@@ -174,9 +183,18 @@ export class GrantfoxController {
       },
     },
   })
-  @ApiResponse({ status: 400, description: "Token not found or already revoked" })
-  async revokeToken(@Body() dto: GrantfoxRevokeDto, @Request() req) {
-    const userId = req.user.sub || req.user.id;
+  @ApiResponse({
+    status: 400,
+    description: "Token not found or already revoked",
+  })
+  async revokeToken(
+    @Body() dto: GrantfoxRevokeDto,
+    @Request() req: AuthenticatedHttpRequest,
+  ) {
+    const userId = req.user?.sub || req.user?.id;
+    if (!userId) {
+      throw new UnauthorizedException("Authenticated user ID is required");
+    }
     return this.grantfoxOAuthService.revokeToken(userId, dto.refreshToken);
   }
 
@@ -193,10 +211,12 @@ export class GrantfoxController {
       "including entitlements and billing permissions.",
   })
   @ApiResponse({ status: 200, description: "Grantfox connection status" })
-  async getStatus(@Request() req) {
-    const userId = req.user.sub || req.user.id;
-    const tokens =
-      await this.grantfoxOAuthService.getUserTokens(userId);
+  async getStatus(@Request() req: AuthenticatedHttpRequest) {
+    const userId = req.user?.sub || req.user?.id;
+    if (!userId) {
+      throw new UnauthorizedException("Authenticated user ID is required");
+    }
+    const tokens = await this.grantfoxOAuthService.getUserTokens(userId);
     return {
       connected: tokens.length > 0,
       tokens,

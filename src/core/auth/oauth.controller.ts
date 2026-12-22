@@ -7,6 +7,7 @@ import {
   Body,
   UseGuards,
   Request,
+  UnauthorizedException,
 } from "@nestjs/common";
 import {
   ApiTags,
@@ -16,6 +17,7 @@ import {
   ApiParam,
 } from "@nestjs/swagger";
 import { OAuthStrategy } from "./strategies/oauth/oauth.strategy";
+import { AuthenticatedHttpRequest } from "./strategies/interfaces/auth-strategy.interface";
 import { JwtAuthGuard } from "./jwt.guard";
 import { Public } from "src/common/decorators/public.decorator";
 import { OAuthCallbackDto, OAuthLinkDto } from "./dto/oauth.dto";
@@ -66,9 +68,12 @@ export class OAuthController {
   async linkProvider(
     @Param("provider") provider: string,
     @Body() dto: OAuthLinkDto,
-    @Request() req,
+    @Request() req: AuthenticatedHttpRequest,
   ) {
-    const userId = req.user.sub || req.user.id;
+    const userId = req.user?.sub || req.user?.id;
+    if (!userId) {
+      throw new UnauthorizedException("Authenticated user ID is required");
+    }
     return this.oauthStrategy.linkProvider(userId, provider, dto.code);
   }
 
@@ -81,8 +86,14 @@ export class OAuthController {
     status: 200,
     description: "Social account unlinked successfully",
   })
-  async unlinkProvider(@Param("provider") provider: string, @Request() req) {
-    const userId = req.user.sub || req.user.id;
+  async unlinkProvider(
+    @Param("provider") provider: string,
+    @Request() req: AuthenticatedHttpRequest,
+  ) {
+    const userId = req.user?.sub || req.user?.id;
+    if (!userId) {
+      throw new UnauthorizedException("Authenticated user ID is required");
+    }
     return this.oauthStrategy.unlinkProvider(userId, provider);
   }
 
@@ -91,8 +102,11 @@ export class OAuthController {
   @ApiBearerAuth()
   @ApiOperation({ summary: "Get all linked social providers for current user" })
   @ApiResponse({ status: 200, description: "List of linked providers" })
-  async getLinkedProviders(@Request() req) {
-    const userId = req.user.sub || req.user.id;
+  async getLinkedProviders(@Request() req: AuthenticatedHttpRequest) {
+    const userId = req.user?.sub || req.user?.id;
+    if (!userId) {
+      throw new UnauthorizedException("Authenticated user ID is required");
+    }
     return this.oauthStrategy.getLinkedProviders(userId);
   }
 

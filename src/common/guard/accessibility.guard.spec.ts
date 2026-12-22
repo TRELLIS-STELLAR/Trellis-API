@@ -1,7 +1,15 @@
 import { Test, TestingModule } from "@nestjs/testing";
-import { ACCESSIBILITY_METADATA, Accessibility, AccessibilityOptions } from "../decorators/accessibility.decorator";
+import {
+  ACCESSIBILITY_METADATA,
+  Accessibility,
+  AccessibilityOptions,
+} from "../decorators/accessibility.decorator";
 import { AccessibilityGuard } from "../guard/accessibility.guard";
-import { CanActivate, ExecutionContext, BadRequestException } from "@nestjs/common";
+import {
+  CanActivate,
+  ExecutionContext,
+  BadRequestException,
+} from "@nestjs/common";
 
 describe("AccessibilityGuard", () => {
   let guard: AccessibilityGuard;
@@ -71,7 +79,6 @@ describe("AccessibilityGuard", () => {
         getHandler: () => mockHandler,
       } as unknown as ExecutionContext;
 
-      expect(guard.canActivate(mockContext)).toBe(false);
       expect(() => guard.canActivate(mockContext)).toThrow(BadRequestException);
     });
 

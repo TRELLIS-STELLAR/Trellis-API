@@ -7,7 +7,7 @@
 # - `runner`  keeps only production node_modules + dist and drops root
 ############################################################
 
-ARG NODE_VERSION=20
+ARG NODE_VERSION=22
 
 ############################################################
 # Stage 1 — deps: resolve every dependency exactly once

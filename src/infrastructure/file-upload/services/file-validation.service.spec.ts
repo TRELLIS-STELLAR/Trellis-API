@@ -42,7 +42,8 @@ describe("FileValidationService", () => {
         filename: "photo.jpg",
         path: "",
         buffer: Buffer.from([
-          0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+          0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00,
+          0x01,
           // SOF0 marker to test JPEG dimension parsing
           0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
         ]),
@@ -68,8 +69,8 @@ describe("FileValidationService", () => {
         buffer: Buffer.from([
           0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
           // IHDR chunk: width=100, height=50
-          0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-          0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x32,
+          0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
+          0x64, 0x00, 0x00, 0x00, 0x32,
         ]),
         stream: null,
       } as any;
@@ -114,7 +115,9 @@ describe("FileValidationService", () => {
 
       const result = await service.validate(file);
       expect(result.valid).toBe(false);
-      expect(result.errors.some((e) => e.includes("exceeds maximum"))).toBe(true);
+      expect(result.errors.some((e) => e.includes("exceeds maximum"))).toBe(
+        true,
+      );
     });
 
     it("should reject blocked executable extensions", async () => {
@@ -153,7 +156,9 @@ describe("FileValidationService", () => {
 
       const result = await service.validate(file);
       expect(result.valid).toBe(false);
-      expect(result.errors.some((e) => e.includes("double extension"))).toBe(true);
+      expect(result.errors.some((e) => e.includes("double extension"))).toBe(
+        true,
+      );
     });
 
     it("should accept text files and leave EICAR detection to the scan service", async () => {
@@ -199,6 +204,69 @@ describe("FileValidationService", () => {
       expect(result.errors.some((e) => e.includes("not allowed"))).toBe(true);
     });
 
+    it("should distinguish RIFF WAV and AVI containers from WebM", async () => {
+      const wavBuffer = Buffer.concat([
+        Buffer.from("RIFF", "ascii"),
+        Buffer.alloc(4),
+        Buffer.from("WAVE", "ascii"),
+        Buffer.from("fmt ", "ascii"),
+        Buffer.alloc(16),
+      ]);
+      const makeFile = (
+        originalname: string,
+        mimetype: string,
+        buffer: Buffer,
+      ): Express.Multer.File =>
+        ({
+          fieldname: "file",
+          originalname,
+          encoding: "7bit",
+          mimetype,
+          size: buffer.length,
+          destination: "",
+          filename: originalname,
+          path: "",
+          buffer,
+          stream: null,
+        }) as any;
+
+      const wavResult = await service.validate(
+        makeFile("tone.wav", "audio/wav", wavBuffer),
+      );
+      expect(wavResult.valid).toBe(true);
+      expect(wavResult.category).toBe(FileCategory.AUDIO);
+
+      const xWavResult = await service.validate(
+        makeFile("tone.wav", "audio/x-wav", wavBuffer),
+      );
+      expect(xWavResult.valid).toBe(true);
+      expect(xWavResult.category).toBe(FileCategory.AUDIO);
+
+      const aviBuffer = Buffer.concat([
+        Buffer.from("RIFF", "ascii"),
+        Buffer.alloc(4),
+        Buffer.from("AVI ", "ascii"),
+        Buffer.from("LIST", "ascii"),
+        Buffer.alloc(16),
+      ]);
+      const aviResult = await service.validate(
+        makeFile("clip.avi", "video/x-msvideo", aviBuffer),
+      );
+      expect(aviResult.valid).toBe(true);
+      expect(aviResult.category).toBe(FileCategory.VIDEO);
+
+      const fakeWebm = Buffer.concat([
+        Buffer.from("RIFF", "ascii"),
+        Buffer.alloc(4),
+        Buffer.from("XXXX", "ascii"),
+        Buffer.alloc(16),
+      ]);
+      const fakeWebmResult = await service.validate(
+        makeFile("clip.webm", "video/webm", fakeWebm),
+      );
+      expect(fakeWebmResult.valid).toBe(false);
+    });
+
     it("should accept valid PDF documents", async () => {
       const file: Express.Multer.File = {
         fieldname: "file",
@@ -209,9 +277,7 @@ describe("FileValidationService", () => {
         destination: "",
         filename: "document.pdf",
         path: "",
-        buffer: Buffer.from([
-          0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34,
-        ]),
+        buffer: Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]),
         stream: null,
       } as any;
 
@@ -230,7 +296,9 @@ describe("FileValidationService", () => {
     });
 
     it("should categorize document MIME types", () => {
-      expect(service.categorizeFile("application/pdf")).toBe(FileCategory.DOCUMENT);
+      expect(service.categorizeFile("application/pdf")).toBe(
+        FileCategory.DOCUMENT,
+      );
       expect(service.categorizeFile("text/plain")).toBe(FileCategory.DOCUMENT);
       expect(
         service.categorizeFile(
@@ -250,10 +318,12 @@ describe("FileValidationService", () => {
     });
 
     it("should categorize archive MIME types", () => {
-      expect(service.categorizeFile("application/zip")).toBe(FileCategory.ARCHIVE);
-      expect(
-        service.categorizeFile("application/x-7z-compressed"),
-      ).toBe(FileCategory.ARCHIVE);
+      expect(service.categorizeFile("application/zip")).toBe(
+        FileCategory.ARCHIVE,
+      );
+      expect(service.categorizeFile("application/x-7z-compressed")).toBe(
+        FileCategory.ARCHIVE,
+      );
     });
 
     it("should return OTHER for unknown MIME types", () => {

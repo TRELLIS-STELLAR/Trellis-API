@@ -9,6 +9,7 @@ import { ObservabilityController } from "./observability.controller";
 import { TracingInterceptor } from "./tracing.interceptor";
 
 import { TelemetryService } from "./telemetry.service";
+import { SpanSamplerScrubberService } from "./span-sampler-scrubber.service";
 
 @Module({
   providers: [
@@ -16,6 +17,7 @@ import { TelemetryService } from "./telemetry.service";
     RequestTimingMiddleware,
     PerformanceBaselineService,
     TelemetryService,
+    SpanSamplerScrubberService,
     {
       provide: APP_INTERCEPTOR,
       useClass: TracingInterceptor,
@@ -31,6 +33,7 @@ import { TelemetryService } from "./telemetry.service";
     RequestTimingMiddleware,
     PerformanceBaselineService,
     TelemetryService,
+    SpanSamplerScrubberService,
   ],
 })
 export class ObservabilityModule implements NestModule {

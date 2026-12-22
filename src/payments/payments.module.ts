@@ -21,6 +21,7 @@ import { PaymentOperation } from "./entities/payment-operation.entity";
 import { PaymentProcessorFactory } from "./payment-processor.factory";
 import { PaymentsController } from "./payments.controller";
 import { PaymentsService } from "./payments.service";
+import { SettlementFinalityWatcherService } from "./settlement/settlement-finality-watcher.service";
 import { PaymentProcessorRegistry } from "./registry/payment-processor.registry";
 import { StellarPaymentsController } from "./stellar-payments.controller";
 import { PaymentWebhookService } from "./webhooks/payment-webhook.service";
@@ -32,7 +33,7 @@ import { WebhookSignatureService } from "./webhooks/webhook-signature.service";
 /**
  * Wires the payment-processor plugin system.
  *
- * Imports only Config/Http/Discovery (no TypeORM/Bull/Redis) so the module
+ * Imports only Config/Http/Discovery (no TypeORM/BullMQ/Redis) so the module
  * boots standalone in integration tests. Adapters tagged with
  * `@RegisterPaymentProcessor()` are auto-registered on init — adding a new
  * processor means adding one provider here (or anywhere Nest can discover it),
@@ -69,6 +70,7 @@ export const HORIZON_NODE_POOL = "HORIZON_NODE_POOL";
     PaymentProcessorRegistry,
     PaymentProcessorFactory,
     PaymentsService,
+    SettlementFinalityWatcherService,
     WebhookSignatureService,
     PaymentWebhookService,
     WebhookSignatureGuard,
@@ -93,7 +95,12 @@ export const HORIZON_NODE_POOL = "HORIZON_NODE_POOL";
           .target,
     },
   ],
-  exports: [PaymentProcessorRegistry, PaymentProcessorFactory, PaymentsService],
+  exports: [
+    PaymentProcessorRegistry,
+    PaymentProcessorFactory,
+    PaymentsService,
+    SettlementFinalityWatcherService,
+  ],
 })
 export class PaymentsModule implements OnModuleInit, NestModule {
   constructor(

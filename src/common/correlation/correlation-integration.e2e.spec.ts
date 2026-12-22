@@ -1,6 +1,6 @@
 import { Test, TestingModule } from "@nestjs/testing";
 import { INestApplication } from "@nestjs/common";
-import * as request from "supertest";
+import request from "supertest";
 import {
   getCorrelationId,
   runWithCorrelation,
@@ -122,7 +122,9 @@ describe("End-to-End Correlation Integration (e2e)", () => {
         .expect(200)
         .expect((res) => {
           expect(res.headers[CORRELATION_ID_HEADER]).not.toBe(invalidId);
-          expect(res.headers[CORRELATION_ID_HEADER]).toMatch(/^[A-Za-z0-9_-]+$/);
+          expect(res.headers[CORRELATION_ID_HEADER]).toMatch(
+            /^[A-Za-z0-9_-]+$/,
+          );
         });
     });
 

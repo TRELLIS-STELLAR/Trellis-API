@@ -59,7 +59,10 @@ describe("GlobalExceptionFilter", () => {
   describe("Validation Errors", () => {
     it("renders structured validation error with domain and recovery guidance", () => {
       const validationError = new NestBadRequestException({
-        message: ["amount must be a positive number", "recipient must be a valid address"],
+        message: [
+          "amount must be a positive number",
+          "recipient must be a valid address",
+        ],
         error: "Bad Request",
         statusCode: 400,
       });
@@ -109,7 +112,10 @@ describe("GlobalExceptionFilter", () => {
     });
 
     it("renders forbidden error when permission check fails", () => {
-      filter.catch(new ForbiddenException("Insufficient permissions"), mockHost);
+      filter.catch(
+        new ForbiddenException("Insufficient permissions"),
+        mockHost,
+      );
 
       expect(mockResponse.status).toHaveBeenCalledWith(HttpStatus.FORBIDDEN);
       expect(mockResponse.json).toHaveBeenCalledWith(
@@ -151,7 +157,9 @@ describe("GlobalExceptionFilter", () => {
         mockHost,
       );
 
-      expect(mockResponse.status).toHaveBeenCalledWith(HttpStatus.GATEWAY_TIMEOUT);
+      expect(mockResponse.status).toHaveBeenCalledWith(
+        HttpStatus.GATEWAY_TIMEOUT,
+      );
       expect(mockResponse.json).toHaveBeenCalledWith(
         expect.objectContaining({
           statusCode: 504,
@@ -159,7 +167,9 @@ describe("GlobalExceptionFilter", () => {
           domain: ErrorDomain.SETTLEMENT,
           retryable: true,
           retryAfterSeconds: 10,
-          recoveryGuidance: expect.stringContaining("Verify transaction status"),
+          recoveryGuidance: expect.stringContaining(
+            "Verify transaction status",
+          ),
         }),
       );
     });
@@ -177,7 +187,9 @@ describe("GlobalExceptionFilter", () => {
           errorCode: ErrorCode.INSUFFICIENT_FUNDS,
           domain: ErrorDomain.SETTLEMENT,
           retryable: false,
-          recoveryGuidance: expect.stringContaining("Ensure the source wallet holds sufficient balance"),
+          recoveryGuidance: expect.stringContaining(
+            "Ensure the source wallet holds sufficient balance",
+          ),
         }),
       );
     });
@@ -381,19 +393,21 @@ describe("GlobalExceptionFilter", () => {
 
       filter.catch(rawDbError, mockHost);
 
-      expect(mockResponse.status).toHaveBeenCalledWith(HttpStatus.INTERNAL_SERVER_ERROR);
+      expect(mockResponse.status).toHaveBeenCalledWith(
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
       expect(mockResponse.json).toHaveBeenCalledWith(
         expect.objectContaining({
           type: "https://trellis-stellar.github.io/Trellis-API/problems/INTERNAL_ERROR",
           title: "An internal server error occurred",
           status: 500,
-          detail: "An internal server error occurred",
+          detail: "An unexpected error occurred",
           instance: "/api/v1/stellar/settlement",
           remediation: expect.stringContaining("quote the correlationId"),
           statusCode: 500,
           errorCode: ErrorCode.INTERNAL_ERROR,
           domain: ErrorDomain.SYSTEM,
-          message: "An internal server error occurred",
+          message: "An unexpected error occurred",
           retryable: false,
           recoveryGuidance: expect.stringContaining("quote the correlationId"),
         }),

@@ -15,6 +15,7 @@ export interface FieldAuthorizationContext {
   isOwner: boolean;
   authorizedScopes?: string[];
   includePiiConsent?: boolean;
+  requestedFields?: string[];
 }
 
 const FORBIDDEN_SECRET_PATTERNS = [
@@ -100,6 +101,9 @@ export class PrivacyExportAuthorizer {
       const sanitized: Record<string, unknown> = {};
 
       for (const [key, value] of Object.entries(node)) {
+        if (context.requestedFields?.length && !context.requestedFields.includes(key)) {
+          continue;
+        }
         const classification = this.classifyField(key);
 
         // Invariant 1: Secrets are NEVER exported for any role

@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-
+import { canonicalJson as canonicalize } from "src/common/serialization/canonical-json";
 
 export type OperationReceiptStatus =
   | "pending"
@@ -30,11 +30,13 @@ export interface OperationReceipt {
  */
 export function operationFingerprint(operation: ReceiptOperation): string {
   return createHash("sha256")
-    .update(canonicalize({
-      actor: operation.actor,
-      kind: operation.kind,
-      payload: operation.payload,
-    }))
+    .update(
+      canonicalize({
+        actor: operation.actor,
+        kind: operation.kind,
+        payload: operation.payload,
+      }),
+    )
     .digest("hex");
 }
 
@@ -51,7 +53,9 @@ export function transitionReceipt(
     failed: ["pending"],
   };
   if (status !== receipt.status && !allowed[receipt.status].includes(status)) {
-    throw new Error(`Invalid operation receipt transition: ${receipt.status} -> ${status}`);
+    throw new Error(
+      `Invalid operation receipt transition: ${receipt.status} -> ${status}`,
+    );
   }
   return { ...receipt, ...details, status, updatedAt: now };
 }

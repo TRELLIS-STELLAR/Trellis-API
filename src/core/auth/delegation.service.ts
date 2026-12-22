@@ -185,6 +185,10 @@ export class DelegationService {
       throw new NotFoundException("Pending delegation not found");
     }
 
+    if (!delegateWallet.delegatedById) {
+      throw new NotFoundException("Delegator wallet not found");
+    }
+
     const delegatorWallet = await this.walletRepository.findOne({
       where: { id: delegateWallet.delegatedById },
     });
@@ -311,9 +315,11 @@ export class DelegationService {
 
     const granted: DelegationRecord[] = await Promise.all(
       grantedWallets.map(async (w) => {
-        const delegator = await this.walletRepository.findOne({
-          where: { id: w.delegatedById },
-        });
+        if (w.delegatedById) {
+          await this.walletRepository.findOne({
+            where: { id: w.delegatedById },
+          });
+        }
         return {
           id: w.id,
           delegatorWalletId: w.delegatedById!,

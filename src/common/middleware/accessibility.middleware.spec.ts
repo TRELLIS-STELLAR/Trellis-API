@@ -6,6 +6,7 @@ describe("AccessibilityMiddleware", () => {
   let middleware: AccessibilityMiddleware;
   let mockReq: Partial<Request>;
   let mockRes: Partial<Response>;
+  let originalJson: jest.Mock;
   let mockNext: NextFunction;
 
   beforeEach(async () => {
@@ -19,16 +20,20 @@ describe("AccessibilityMiddleware", () => {
       headers: {},
       url: "/test",
     };
+    originalJson = jest.fn();
     mockRes = {
       setHeader: jest.fn(),
-      json: jest.fn(),
+      json: originalJson,
     };
     mockNext = jest.fn();
   });
 
   it("should add security headers", () => {
     middleware.use(mockReq as Request, mockRes as Response, mockNext);
-    expect(mockRes.setHeader).toHaveBeenCalledWith("X-Content-Type-Options", "nosniff");
+    expect(mockRes.setHeader).toHaveBeenCalledWith(
+      "X-Content-Type-Options",
+      "nosniff",
+    );
     expect(mockRes.setHeader).toHaveBeenCalledWith("X-Frame-Options", "DENY");
     expect(mockNext).toHaveBeenCalled();
   });
@@ -43,7 +48,7 @@ describe("AccessibilityMiddleware", () => {
     };
 
     (mockRes.json as jest.Mock)(errorBody);
-    expect(mockRes.json).toHaveBeenCalledWith(
+    expect(originalJson).toHaveBeenCalledWith(
       expect.objectContaining({
         _accessibility: expect.objectContaining({
           description: "Validation failed",
@@ -68,6 +73,6 @@ describe("AccessibilityMiddleware", () => {
     };
 
     (mockRes.json as jest.Mock)(successBody);
-    expect(mockRes.json).toHaveBeenCalledWith(successBody);
+    expect(originalJson).toHaveBeenCalledWith(successBody);
   });
 });

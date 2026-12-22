@@ -232,8 +232,10 @@ export class SimulationWorkerRunner {
           cleanup();
 
           if (msg.success) {
+            void worker.terminate().catch(() => undefined);
             resolve(msg.result as T);
           } else {
+            void worker.terminate().catch(() => undefined);
             reject(
               new Error(msg.error || "Simulation worker execution failed"),
             );
@@ -245,6 +247,7 @@ export class SimulationWorkerRunner {
         if (isSettled) return;
         isSettled = true;
         cleanup();
+        void worker.terminate().catch(() => undefined);
         this.logger.error(`Worker thread error: ${err.message}`);
         reject(err);
       });

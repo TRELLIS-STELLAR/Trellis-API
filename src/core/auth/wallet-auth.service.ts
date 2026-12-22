@@ -126,7 +126,7 @@ export class WalletAuthService {
 
       const payload: AuthPayload = {
         address: normalized,
-        email: user?.emailVerified ? user.email : undefined,
+        email: user?.emailVerified ? (user.email ?? undefined) : undefined,
         role: normalizeRole(user?.role),
         tier: resolveRateLimitTierFromRole(user?.role),
         iat: Math.floor(Date.now() / 1000),
@@ -203,7 +203,7 @@ export class WalletAuthService {
   ): string {
     const payload: AuthPayload = {
       address: address.toLowerCase(),
-      email: user?.emailVerified ? user.email : undefined,
+      email: user?.emailVerified ? (user.email ?? undefined) : undefined,
       role: normalizeRole(user?.role),
       tier: resolveRateLimitTierFromRole(user?.role),
       twoFactorVerified,

@@ -309,6 +309,13 @@ export class PortfolioController {
     return this.rebalancingService.getRebalancingHistory(portfolioId, limit);
   }
 
+  @Get("portfolios/:portfolioId/allocations/history")
+  @ApiOperation({ summary: "Get target allocation history" })
+  @UseGuards(PortfolioOwnerGuard)
+  async getAllocationHistory(@Param("portfolioId") portfolioId: string) {
+    return this.rebalancingService.getTargetAllocationHistory(portfolioId);
+  }
+
   @Get("portfolios/:portfolioId/allocation-drift")
   @ApiOperation({
     summary: "Get current allocation drift from target",
@@ -318,7 +325,17 @@ export class PortfolioController {
     return this.rebalancingService.calculateAllocationDrift(portfolioId);
   }
 
-  // Performance Analytics Endpoints
+  @Get("portfolios/:portfolioId/target-allocation-history")
+  @ApiOperation({ summary: "Get target allocation history" })
+  @UseGuards(PortfolioOwnerGuard)
+  async getTargetAllocationHistory(
+    @Param("portfolioId") portfolioId: string,
+    @Query("limit") limit: number = 10,
+  ) {
+    return this.rebalancingService.getTargetAllocationHistory(portfolioId, limit);
+  }
+
+    // Performance Analytics Endpoints
 
   @Get("portfolios/:portfolioId/performance-summary")
   @ApiOperation({

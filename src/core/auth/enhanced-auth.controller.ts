@@ -7,6 +7,7 @@ import {
   Request,
   HttpCode,
   HttpStatus,
+  UnauthorizedException,
 } from "@nestjs/common";
 import { Public } from "src/common/decorators/public.decorator";
 import {
@@ -18,6 +19,7 @@ import {
 } from "@nestjs/swagger";
 import { JwtAuthGuard } from "./jwt.guard";
 import { EnhancedAuthService } from "./enhanced-auth.service";
+import { AuthenticatedHttpRequest } from "./strategies/interfaces/auth-strategy.interface";
 import { RegisterDto, LoginDto } from "./dto/auth.dto";
 import {
   TwoFactorSetupDto,
@@ -29,6 +31,14 @@ import {
 @Controller("auth")
 export class EnhancedAuthController {
   constructor(private readonly enhancedAuthService: EnhancedAuthService) {}
+
+  private requireUserId(req: AuthenticatedHttpRequest): string {
+    const userId = req.user?.sub ?? req.user?.id;
+    if (!userId) {
+      throw new UnauthorizedException("Authenticated user ID is required");
+    }
+    return userId;
+  }
 
   @Public()
   @Post("register")
@@ -44,11 +54,14 @@ export class EnhancedAuthController {
   })
   @ApiResponse({ status: 400, description: "Bad request" })
   @ApiResponse({ status: 409, description: "User already exists" })
-  async register(@Body() registerDto: RegisterDto, @Request() req) {
+  async register(
+    @Body() registerDto: RegisterDto,
+    @Request() req: AuthenticatedHttpRequest,
+  ) {
     return this.enhancedAuthService.register(
       registerDto,
-      req.ip,
-      req.headers["user-agent"],
+      req.ip ?? "unknown",
+      req.headers?.["user-agent"],
     );
   }
 
@@ -65,11 +78,14 @@ export class EnhancedAuthController {
     description: "Login successful",
   })
   @ApiResponse({ status: 401, description: "Invalid credentials" })
-  async login(@Body() loginDto: LoginDto, @Request() req) {
+  async login(
+    @Body() loginDto: LoginDto,
+    @Request() req: AuthenticatedHttpRequest,
+  ) {
     return this.enhancedAuthService.login(
       loginDto,
-      req.ip,
-      req.headers["user-agent"],
+      req.ip ?? "unknown",
+      req.headers?.["user-agent"],
     );
   }
 
@@ -85,11 +101,14 @@ export class EnhancedAuthController {
     description: "Token refreshed successfully",
   })
   @ApiResponse({ status: 401, description: "Invalid refresh token" })
-  async refreshToken(@Body() refreshTokenDto: RefreshTokenDto, @Request() req) {
+  async refreshToken(
+    @Body() refreshTokenDto: RefreshTokenDto,
+    @Request() req: AuthenticatedHttpRequest,
+  ) {
     return this.enhancedAuthService.refreshToken(
       refreshTokenDto,
-      req.ip,
-      req.headers["user-agent"],
+      req.ip ?? "unknown",
+      req.headers?.["user-agent"],
     );
   }
 
@@ -115,8 +134,14 @@ export class EnhancedAuthController {
       },
     },
   })
-  async setupTwoFactor(@Request() req, @Body() setupDto: TwoFactorSetupDto) {
-    return this.enhancedAuthService.setupTwoFactor(req.user.sub, setupDto);
+  async setupTwoFactor(
+    @Request() req: AuthenticatedHttpRequest,
+    @Body() setupDto: TwoFactorSetupDto,
+  ) {
+    return this.enhancedAuthService.setupTwoFactor(
+      this.requireUserId(req),
+      setupDto,
+    );
   }
 
   @Post("2fa/verify-setup")
@@ -130,9 +155,12 @@ export class EnhancedAuthController {
     status: 200,
     description: "2FA setup verified successfully",
   })
-  async verifyTwoFactorSetup(@Request() req, @Body() body: { code: string }) {
+  async verifyTwoFactorSetup(
+    @Request() req: AuthenticatedHttpRequest,
+    @Body() body: { code: string },
+  ) {
     return this.enhancedAuthService.verifyTwoFactorSetup(
-      req.user.sub,
+      this.requireUserId(req),
       body.code,
     );
   }
@@ -159,12 +187,12 @@ export class EnhancedAuthController {
   })
   async verifyTwoFactorLogin(
     @Body() verifyDto: TwoFactorVerifyDto & { userId: string },
-    @Request() req,
+    @Request() req: AuthenticatedHttpRequest,
   ) {
     return this.enhancedAuthService.verifyTwoFactorLogin(
       verifyDto.userId,
       verifyDto,
-      { ipAddress: req.ip, userAgent: req.headers["user-agent"] },
+      { ipAddress: req.ip, userAgent: req.headers?.["user-agent"] },
     );
   }
 
@@ -182,9 +210,12 @@ export class EnhancedAuthController {
     description: "2FA disabled successfully",
   })
   @ApiResponse({ status: 401, description: "Invalid password" })
-  async disableTwoFactor(@Request() req, @Body() body: { password: string }) {
+  async disableTwoFactor(
+    @Request() req: AuthenticatedHttpRequest,
+    @Body() body: { password: string },
+  ) {
     return this.enhancedAuthService.disableTwoFactor(
-      req.user.sub,
+      this.requireUserId(req),
       body.password,
     );
   }
@@ -211,11 +242,11 @@ export class EnhancedAuthController {
   })
   @ApiResponse({ status: 401, description: "Invalid password" })
   async regenerateBackupCodes(
-    @Request() req,
+    @Request() req: AuthenticatedHttpRequest,
     @Body() body: { password: string },
   ) {
     return this.enhancedAuthService.regenerateBackupCodes(
-      req.user.sub,
+      this.requireUserId(req),
       body.password,
     );
   }
@@ -242,7 +273,7 @@ export class EnhancedAuthController {
       },
     },
   })
-  async getTwoFactorStatus(@Request() req) {
-    return this.enhancedAuthService.getTwoFactorStatus(req.user.sub);
+  async getTwoFactorStatus(@Request() req: AuthenticatedHttpRequest) {
+    return this.enhancedAuthService.getTwoFactorStatus(this.requireUserId(req));
   }
 }

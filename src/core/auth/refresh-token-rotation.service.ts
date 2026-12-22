@@ -1,4 +1,10 @@
-import { Inject, Injectable, Logger, UnauthorizedException, Optional } from "@nestjs/common";
+import {
+  Inject,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+  Optional,
+} from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { randomUUID } from "crypto";
@@ -72,7 +78,7 @@ export class InMemoryRevocationStore implements RevocationStore {
 
 export type RotationOutcome =
   | { kind: "rotated"; token: RefreshToken; replaced: RefreshToken }
-  | { kind: "reused"; familyId: string; revokedTokens: number };
+  | { kind: "reused"; familyId: string | undefined; revokedTokens: number };
 
 @Injectable()
 export class RefreshTokenRotationService {
@@ -81,7 +87,9 @@ export class RefreshTokenRotationService {
   constructor(
     @InjectRepository(RefreshToken)
     private readonly refreshTokenRepository: Repository<RefreshToken>,
-    @Optional() @Inject(REVOCATION_STORE) private readonly revocationStore?: RevocationStore,
+    @Optional()
+    @Inject(REVOCATION_STORE)
+    private readonly revocationStore?: RevocationStore,
     // Families invalidated by the broadcast bus (#526). Optional, so existing
     // constructions keep their behaviour when no bus is wired.
     @Optional() private readonly familyInvalidations?: TokenFamilyInvalidations,
@@ -96,7 +104,8 @@ export class RefreshTokenRotationService {
    */
   private get store(): RevocationStore {
     if (!this.resolvedStore) {
-      this.resolvedStore = this.revocationStore ?? new InMemoryRevocationStore();
+      this.resolvedStore =
+        this.revocationStore ?? new InMemoryRevocationStore();
     }
     return this.resolvedStore;
   }
@@ -189,7 +198,9 @@ export class RefreshTokenRotationService {
     // A token issued before the family column has none. There is no family to
     // revoke, so refusing the caller is the only safe response.
     if (!familyId) {
-      this.logger.warn("reuse detected for a token with no token family; refusing");
+      this.logger.warn(
+        "reuse detected for a token with no token family; refusing",
+      );
       return 0;
     }
 

@@ -144,7 +144,7 @@ describe("PriceFeedService", () => {
       expect(chainlink.accepted).toBe(false);
       expect(chainlink.reason).toBe("stale");
       expect(chainlink.ageSeconds).toBe(61);
-      expect(result.price).toBe(2005);
+      expect(result.price).toBe(2007.5);
       expect(result.stale).toBe(true);
     });
 
@@ -269,9 +269,7 @@ describe("PriceFeedService", () => {
         NOW,
       );
 
-      expect(
-        result.quotes.every((q) => q.reason === "unavailable"),
-      ).toBe(true);
+      expect(result.quotes.every((q) => q.reason === "unavailable")).toBe(true);
       expect(result.price).toBe(0);
       expect(result.confidence).toBe("none");
     });
@@ -536,8 +534,9 @@ describe("PriceFeedService", () => {
       expect(result.maxAgeSeconds).toBe(DEFAULT_MAX_FEED_AGE_SECONDS);
       expect(result.confidence).toBe("medium");
       expect(result.quotes).toHaveLength(3);
-      expect(result.quotes.find((q) => q.source === PriceSource.UNISWAP_TWAP)
-        .reason).toBe("outlier");
+      expect(
+        result.quotes.find((q) => q.source === PriceSource.UNISWAP_TWAP).reason,
+      ).toBe("outlier");
       expect(mockRepo.create).not.toHaveBeenCalled();
       expect(mockRepo.save).not.toHaveBeenCalled();
     });

@@ -29,7 +29,12 @@ export const SESSION_CUTOFF_TTL_SECONDS = 24 * 60 * 60;
 
 /** The subset of the ioredis client this service uses. */
 export interface RedisLikeClient {
-  set(key: string, value: string, mode: "EX", ttlSeconds: number): Promise<unknown>;
+  set(
+    key: string,
+    value: string,
+    mode: "EX",
+    ttlSeconds: number,
+  ): Promise<unknown>;
   exists(key: string): Promise<number>;
   get?(key: string): Promise<string | null>;
   del?(key: string): Promise<number>;
@@ -88,7 +93,9 @@ export class TokenBlacklistService implements OnModuleDestroy {
   async isRevoked(jti: string): Promise<boolean> {
     if (this.client) {
       try {
-        return (await this.client.exists(this.key(jti))) > 0;
+        if ((await this.client.exists(this.key(jti))) > 0) {
+          return true;
+        }
       } catch (error) {
         this.logger.error(
           `Redis lookup failed for jti ${jti}; falling back to local state: ${

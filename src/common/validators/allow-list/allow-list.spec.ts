@@ -49,7 +49,9 @@ async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
 describe("DestinationAllowListService", () => {
   it("requires an explicit production destination allow-list before lookup", async () => {
     const allowList = service({ NODE_ENV: "production" });
-    expect(await codeOf(allowList.validate("https://hooks.example.com"))).toBe("DESTINATION_HOST_NOT_ALLOWED");
+    expect(await codeOf(allowList.validate("https://hooks.example.com"))).toBe(
+      "DESTINATION_HOST_NOT_ALLOWED",
+    );
     expect(allowList.lookups).toEqual([]);
   });
   it("accepts a public https destination and normalizes it", async () => {
@@ -89,6 +91,10 @@ describe("DestinationAllowListService", () => {
     ["https://printer.local/", "DESTINATION_HOST_NOT_ALLOWED"],
     ["https://metadata.google.internal/", "DESTINATION_HOST_NOT_ALLOWED"],
     ["https://intranet/", "DESTINATION_HOST_NOT_ALLOWED"],
+    ["https://hooks.example.com\t/evil", "DESTINATION_INVALID"],
+    ["https://hooks.example.com/\r\nX-Injected: 1", "DESTINATION_INVALID"],
+    ["https://hooks.example.com\\@evil.com/", "DESTINATION_INVALID"],
+    ["https://[fe80::1%25eth0]/", "DESTINATION_INVALID"],
     ["not a url", "DESTINATION_INVALID"],
     ["", "DESTINATION_INVALID"],
   ])("rejects %s with %s", async (url, code) => {
@@ -189,8 +195,14 @@ describe("DestinationAllowListService", () => {
 describe("checkFileTypeAllowList", () => {
   it("verifies JSON syntax in addition to extension and declared MIME", () => {
     const file = { originalname: "fixture.json", mimetype: "application/json" };
-    expect(checkFileTypeAllowList({ ...file, buffer: Buffer.from('{"ok":true}') }).allowed).toBe(true);
-    expect(checkFileTypeAllowList({ ...file, buffer: Buffer.from("not JSON") }).allowed).toBe(false);
+    expect(
+      checkFileTypeAllowList({ ...file, buffer: Buffer.from('{"ok":true}') })
+        .allowed,
+    ).toBe(true);
+    expect(
+      checkFileTypeAllowList({ ...file, buffer: Buffer.from("not JSON") })
+        .allowed,
+    ).toBe(false);
   });
   const png = Buffer.from([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00,
@@ -262,9 +274,51 @@ describe("checkFileTypeAllowList", () => {
     ).toBe(false);
     expect(
       checkFileTypeAllowList({
+        originalname: "invoice.exe .pdf",
+        mimetype: "application/pdf",
+        buffer: pdf,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkFileTypeAllowList({
+        originalname: "report\u202Efdp.pdf",
+        mimetype: "application/pdf",
+        buffer: pdf,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkFileTypeAllowList({
+        originalname: "notes.xml.txt",
+        mimetype: "text/plain",
+        buffer: Buffer.from("plain text"),
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkFileTypeAllowList({
         originalname: "a.txt",
         mimetype: "text/plain",
         buffer: Buffer.from([0x41, 0x00, 0x42]),
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkFileTypeAllowList({
+        originalname: "a.txt",
+        mimetype: "text/plain",
+        buffer: Buffer.from([0x41, 0x07, 0x42]),
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkFileTypeAllowList({
+        originalname: "page.txt",
+        mimetype: "text/plain",
+        buffer: Buffer.from("<!DOCTYPE html><script>alert(1)</script>"),
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkFileTypeAllowList({
+        originalname: "icon.txt",
+        mimetype: "text/plain",
+        buffer: Buffer.from("<svg onload=alert(1)></svg>"),
       }).allowed,
     ).toBe(false);
   });

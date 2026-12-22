@@ -3,7 +3,7 @@
  *
  * The notification pipeline has four durable steps:
  *   1. Row inserted into `notifications` table (QUEUED)
- *   2. Job published to the Bull queue
+ *   2. Job published to the BullMQ queue
  *   3. Provider delivers the message (email / webhook / etc.)
  *   4. `notification_delivery_logs` row written, notification status updated
  *

@@ -22,7 +22,10 @@ function fakeSigner(secret = "unit-test-key"): ReceiptSigner {
       try {
         const expected = Buffer.from(hmac(payload), "hex");
         const received = Buffer.from(signature, "hex");
-        return expected.length === received.length && timingSafeEqual(expected, received);
+        return (
+          expected.length === received.length &&
+          timingSafeEqual(expected, received)
+        );
       } catch {
         return false;
       }
@@ -198,7 +201,7 @@ describe("signed approval intent receipts (#220)", () => {
     try {
       const service = new ExportSigningService();
       expect(() => signReceipt(executedReceipt(), service)).toThrow(
-        "AUDIT_EXPORT_SIGNING_KEY is not configured",
+        "Audit receipt signing is not configured",
       );
     } finally {
       if (previous !== undefined) {

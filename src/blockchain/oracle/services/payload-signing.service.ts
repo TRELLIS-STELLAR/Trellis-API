@@ -10,8 +10,7 @@ import {
   hashTypedData,
 } from "ethers";
 import { ConfigService } from "@nestjs/config";
-import { canonicalJson } from "../../../common/serialization/canonical-json";
-import { canonicalizePayload } from "../../../common/serialization/canonical-payload";
+import { canonicalJson } from "src/common/serialization/canonical-json";
 
 /**
  * EJP-712 Domain for Trellis Oracle
@@ -75,8 +74,7 @@ export class PayloadSigningService {
    * Hash payload data using keccak256
    */
   hashPayload(payload: Record<string, unknown>): string {
-    const normalized = canonicalizePayload(payload);
-    const jsonString = canonicalJson(normalized);
+    const jsonString = canonicalJson(payload);
     return keccak256(toUtf8Bytes(jsonString));
   }
 
@@ -99,7 +97,7 @@ export class PayloadSigningService {
       payloadHash,
       nonce: nonce.toString(),
       expiresAt: expiresAt.toString(),
-      data: canonicalJson(canonicalizePayload(data)),
+      data: canonicalJson(data),
     };
 
     return {
@@ -200,8 +198,13 @@ export class PayloadSigningService {
       }
       if (recoveredAddress.toLowerCase() !== expectedSigner.toLowerCase()) {
         try {
-          const legacyValue = { ...value, data: JSON.stringify(canonicalizePayload(data)) };
-          const legacyAddress = verifyTypedData(domain, types, legacyValue, signature);
+          const legacyValue = { ...value, data: JSON.stringify(data) };
+          const legacyAddress = verifyTypedData(
+            domain,
+            types,
+            legacyValue,
+            signature,
+          );
           if (legacyAddress.toLowerCase() === expectedSigner.toLowerCase()) {
             recoveredAddress = legacyAddress;
           }

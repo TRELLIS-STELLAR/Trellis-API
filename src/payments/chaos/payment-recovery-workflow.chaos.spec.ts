@@ -22,7 +22,8 @@ class MemoryOperationRepository {
     return (
       this.rows.find((row) =>
         Object.entries(where).every(
-          ([key, expected]) => (row as Record<string, unknown>)[key] === expected,
+          ([key, expected]) =>
+            (row as Record<string, unknown>)[key] === expected,
         ),
       ) ?? null
     );
@@ -112,10 +113,16 @@ describe("payment workflow recovery chaos (#402)", () => {
     const { scenario, repo, processor, service, signed } = makeScenario();
     processor.submitTransaction.mockImplementation(async () => {
       scenario.ledger.record("on-chain-submit", "pay-1");
-      return { paymentId: "pay-1", transactionHash: "tx-1", status: "CONFIRMED" };
+      return {
+        paymentId: "pay-1",
+        transactionHash: "tx-1",
+        status: "CONFIRMED",
+      };
     });
 
-    await expect(service.submitTransaction(signed, "stellar", "owner-1")).resolves.toMatchObject({
+    await expect(
+      service.submitTransaction(signed, "stellar", "owner-1"),
+    ).resolves.toMatchObject({
       transactionHash: "tx-1",
     });
     expect(repo.rows[0].state).toBe(PaymentOperationState.SUBMITTED);
@@ -129,7 +136,11 @@ describe("payment workflow recovery chaos (#402)", () => {
     processor.submitTransaction.mockImplementation(async () => {
       scenario.killPoint.checkpoint("after-claim-before-submit");
       scenario.ledger.record("on-chain-submit", "pay-1");
-      return { paymentId: "pay-1", transactionHash: "tx-1", status: "CONFIRMED" };
+      return {
+        paymentId: "pay-1",
+        transactionHash: "tx-1",
+        status: "CONFIRMED",
+      };
     });
 
     await expect(
@@ -139,14 +150,16 @@ describe("payment workflow recovery chaos (#402)", () => {
     expect(repo.rows[0].state).toBe(PaymentOperationState.RECOVERY_REQUIRED);
     expect(scenario.ledger.count("pay-1")).toBe(0);
 
-    scenario.restart();
+    scenario.restart.restart();
     processor.getStatus.mockResolvedValue({
       status: "CONFIRMED",
       transactionHash: "tx-1",
     });
     processor.submitTransaction.mockClear();
 
-    await expect(service.submitTransaction(signed, "stellar", "owner-1")).resolves.toMatchObject({
+    await expect(
+      service.submitTransaction(signed, "stellar", "owner-1"),
+    ).resolves.toMatchObject({
       transactionHash: "tx-1",
     });
     expect(processor.submitTransaction).not.toHaveBeenCalled();
@@ -160,7 +173,11 @@ describe("payment workflow recovery chaos (#402)", () => {
     processor.submitTransaction.mockImplementation(async () => {
       scenario.ledger.record("on-chain-submit", "pay-1");
       scenario.killPoint.checkpoint("after-submit-before-save");
-      return { paymentId: "pay-1", transactionHash: "tx-1", status: "CONFIRMED" };
+      return {
+        paymentId: "pay-1",
+        transactionHash: "tx-1",
+        status: "CONFIRMED",
+      };
     });
 
     await expect(
@@ -169,14 +186,16 @@ describe("payment workflow recovery chaos (#402)", () => {
     expect(repo.rows[0].state).toBe(PaymentOperationState.RECOVERY_REQUIRED);
     expect(scenario.ledger.count("pay-1")).toBe(1);
 
-    scenario.restart();
+    scenario.restart.restart();
     processor.getStatus.mockResolvedValue({
       status: "CONFIRMED",
       transactionHash: "tx-1",
     });
     processor.submitTransaction.mockClear();
 
-    await expect(service.submitTransaction(signed, "stellar", "owner-1")).resolves.toMatchObject({
+    await expect(
+      service.submitTransaction(signed, "stellar", "owner-1"),
+    ).resolves.toMatchObject({
       transactionHash: "tx-1",
     });
     expect(processor.submitTransaction).not.toHaveBeenCalled();

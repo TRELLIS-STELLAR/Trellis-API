@@ -1,16 +1,24 @@
-import { Process, Processor } from "@nestjs/bull";
+import { Processor, WorkerHost } from "@nestjs/bullmq";
 import { Logger } from "@nestjs/common";
-import { Job } from "bull";
+import { Job } from "bullmq";
 import { RebalancingService } from "../services/rebalancing.service";
 import { RebalanceTrigger } from "../entities/rebalancing-event.entity";
 
 @Processor("rebalancing")
-export class RebalancingProcessor {
+export class RebalancingProcessor extends WorkerHost {
   private readonly logger = new Logger(RebalancingProcessor.name);
 
-  constructor(private readonly rebalancingService: RebalancingService) {}
+  constructor(private readonly rebalancingService: RebalancingService) {
+    super();
+  }
 
-  @Process("rebalance-task")
+  async process(job: Job<{ portfolioId: string }>) {
+    if (job.name !== "rebalance-task") {
+      throw new Error(`Unsupported rebalancing job: ${job.name}`);
+    }
+    return this.handleRebalanceTask(job);
+  }
+
   async handleRebalanceTask(job: Job<{ portfolioId: string }>) {
     const { portfolioId } = job.data;
     this.logger.log(

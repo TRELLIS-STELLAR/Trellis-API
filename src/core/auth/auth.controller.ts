@@ -8,6 +8,7 @@ import {
   Request,
   Param,
   Query,
+  UnauthorizedException,
 } from "@nestjs/common";
 import {
   ApiTags,
@@ -33,11 +34,17 @@ import { RequestRecoveryDto } from "./dto/request-recovery.dto";
 import { LinkWalletDto } from "./dto/link-wallet.dto";
 import { UnlinkWalletDto } from "./dto/unlink-wallet.dto";
 import { RecoverWalletDto } from "./dto/recover-wallet.dto";
+import { AuthenticatedHttpRequest } from "./strategies/interfaces/auth-strategy.interface";
 import {
   RateLimit,
   SensitiveRateLimit,
 } from "src/common/decorators/rate-limit.decorator";
-import { Roles, Role, normalizeRole, getRolePermissions } from "src/common/decorators/roles.decorator";
+import {
+  Roles,
+  Role,
+  normalizeRole,
+  getRolePermissions,
+} from "src/common/decorators/roles.decorator";
 import { evaluateUiPolicies } from "src/common/guard/rbac-ui-policy";
 import { RolesGuard } from "src/common/guard/roles.guard";
 import { Public } from "src/common/decorators/public.decorator";
@@ -84,6 +91,24 @@ export class AuthController {
     private readonly sessionRecoveryService: SessionRecoveryService,
     private readonly delegationService: DelegationService,
   ) {}
+
+  private requireUserId(req: AuthenticatedHttpRequest): string {
+    const userId = req.user?.sub || req.user?.id;
+    if (!userId) {
+      throw new UnauthorizedException("Authenticated user ID is required");
+    }
+    return userId;
+  }
+
+  private requireWalletAddress(req: AuthenticatedHttpRequest): string {
+    const walletAddress = req.user?.address;
+    if (!walletAddress) {
+      throw new UnauthorizedException(
+        "Authenticated wallet address is required",
+      );
+    }
+    return walletAddress;
+  }
 
   @Post("challenge")
   @ApiOperation({
@@ -190,8 +215,11 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Post("link-email")
-  async linkEmail(@Request() req, @Body() dto: LinkEmailDto) {
-    const walletAddress = req.user.address;
+  async linkEmail(
+    @Request() req: AuthenticatedHttpRequest,
+    @Body() dto: LinkEmailDto,
+  ) {
+    const walletAddress = this.requireWalletAddress(req);
     return this.emailLinkingService.initiateEmailLinking(
       walletAddress,
       dto.email,
@@ -205,15 +233,15 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Get("account-info")
-  async getAccountInfo(@Request() req) {
-    const walletAddress = req.user.address;
+  async getAccountInfo(@Request() req: AuthenticatedHttpRequest) {
+    const walletAddress = this.requireWalletAddress(req);
     return this.emailLinkingService.getAccountInfo(walletAddress);
   }
 
   @UseGuards(JwtAuthGuard)
   @Delete("unlink-email")
-  async unlinkEmail(@Request() req) {
-    const walletAddress = req.user.address;
+  async unlinkEmail(@Request() req: AuthenticatedHttpRequest) {
+    const walletAddress = this.requireWalletAddress(req);
     return this.emailLinkingService.unlinkEmail(walletAddress);
   }
 
@@ -234,8 +262,11 @@ export class AuthController {
   @RateLimit({ level: "auth", limit: 5, windowMs: 60000 })
   @UseGuards(JwtAuthGuard)
   @Post("link-wallet")
-  async linkWallet(@Request() req, @Body() dto: LinkWalletDto) {
-    const userId = req.user.sub || req.user.id;
+  async linkWallet(
+    @Request() req: AuthenticatedHttpRequest,
+    @Body() dto: LinkWalletDto,
+  ) {
+    const userId = this.requireUserId(req);
     return this.walletAuthService.linkWallet(
       userId,
       dto.walletAddress,
@@ -243,36 +274,45 @@ export class AuthController {
       dto.signature,
       dto.walletName,
       dto.permissions,
-      { ip: req.ip, userAgent: req.headers["user-agent"] },
+      { ip: req.ip, userAgent: req.headers?.["user-agent"] },
     );
   }
 
   @RateLimit({ level: "auth", limit: 5, windowMs: 60000 })
   @UseGuards(JwtAuthGuard)
   @Post("unlink-wallet")
-  async unlinkWallet(@Request() req, @Body() dto: UnlinkWalletDto) {
-    const userId = req.user.sub || req.user.id;
+  async unlinkWallet(
+    @Request() req: AuthenticatedHttpRequest,
+    @Body() dto: UnlinkWalletDto,
+  ) {
+    const userId = this.requireUserId(req);
     return this.walletAuthService.unlinkWallet(userId, dto.walletId);
   }
 
   @UseGuards(JwtAuthGuard)
   @Get("wallets")
-  async getUserWallets(@Request() req) {
-    const userId = req.user.sub || req.user.id;
+  async getUserWallets(@Request() req: AuthenticatedHttpRequest) {
+    const userId = this.requireUserId(req);
     return this.walletAuthService.getUserWallets(userId);
   }
 
   @UseGuards(JwtAuthGuard)
   @Get("wallets/:walletId")
-  async getWallet(@Param("walletId") walletId: string, @Request() req) {
-    const userId = req.user.sub || req.user.id;
+  async getWallet(
+    @Param("walletId") walletId: string,
+    @Request() req: AuthenticatedHttpRequest,
+  ) {
+    const userId = this.requireUserId(req);
     return this.walletAuthService.getWallet(walletId, userId);
   }
 
   @UseGuards(JwtAuthGuard)
   @Post("wallets/:walletId/set-primary")
-  async setPrimaryWallet(@Param("walletId") walletId: string, @Request() req) {
-    const userId = req.user.sub || req.user.id;
+  async setPrimaryWallet(
+    @Param("walletId") walletId: string,
+    @Request() req: AuthenticatedHttpRequest,
+  ) {
+    const userId = this.requireUserId(req);
     return this.walletAuthService.setPrimaryWallet(walletId, userId);
   }
 
@@ -288,21 +328,24 @@ export class AuthController {
   @Post("recovery/backup-code/initiate")
   async initiateBackupCodeRecovery(
     @Body() dto: { walletAddress: string; backupCode: string },
-    @Request() req,
+    @Request() req: AuthenticatedHttpRequest,
   ) {
     return this.sessionRecoveryService.initiateBackupCodeRecovery(
       dto.walletAddress,
       dto.backupCode,
-      { ip: req.ip, userAgent: req.headers["user-agent"] },
+      { ip: req.ip, userAgent: req.headers?.["user-agent"] },
     );
   }
 
   @RateLimit({ level: "auth", limit: 3, windowMs: 60000 })
   @Post("recovery/email/initiate")
-  async initiateEmailRecovery(@Body() dto: { email: string }, @Request() req) {
+  async initiateEmailRecovery(
+    @Body() dto: { email: string },
+    @Request() req: AuthenticatedHttpRequest,
+  ) {
     return this.sessionRecoveryService.initiateEmailRecovery(dto.email, {
       ip: req.ip,
-      userAgent: req.headers["user-agent"],
+      userAgent: req.headers?.["user-agent"],
     });
   }
 
@@ -310,12 +353,12 @@ export class AuthController {
   @Post("recovery/email/verify")
   async verifyEmailRecoveryCode(
     @Body() dto: { sessionId: string; code: string },
-    @Request() req,
+    @Request() req: AuthenticatedHttpRequest,
   ) {
     return this.sessionRecoveryService.verifyEmailRecoveryCode(
       dto.sessionId,
       dto.code,
-      { ip: req.ip, userAgent: req.headers["user-agent"] },
+      { ip: req.ip, userAgent: req.headers?.["user-agent"] },
     );
   }
 
@@ -332,15 +375,21 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Get("recovery/status/:walletId")
-  async getRecoveryStatus(@Param("walletId") walletId: string, @Request() req) {
-    const userId = req.user.sub || req.user.id;
+  async getRecoveryStatus(
+    @Param("walletId") walletId: string,
+    @Request() req: AuthenticatedHttpRequest,
+  ) {
+    const userId = this.requireUserId(req);
     return this.sessionRecoveryService.getRecoveryStatus(walletId, userId);
   }
 
   @UseGuards(JwtAuthGuard)
   @Post("recovery/backup-code/generate")
-  async generateBackupCodes(@Body() dto: { walletId: string }, @Request() req) {
-    const userId = req.user.sub || req.user.id;
+  async generateBackupCodes(
+    @Body() dto: { walletId: string },
+    @Request() req: AuthenticatedHttpRequest,
+  ) {
+    const userId = this.requireUserId(req);
     return this.sessionRecoveryService.generateBackupCodes(
       dto.walletId,
       userId,
@@ -360,9 +409,9 @@ export class AuthController {
       permissions: DelegationPermission[];
       expiresAt: string;
     },
-    @Request() req,
+    @Request() req: AuthenticatedHttpRequest,
   ) {
-    const userId = req.user.sub || req.user.id;
+    const userId = this.requireUserId(req);
     return this.delegationService.requestDelegation(
       userId,
       {
@@ -371,7 +420,7 @@ export class AuthController {
         permissions: dto.permissions,
         expiresAt: new Date(dto.expiresAt),
       },
-      { ip: req.ip, userAgent: req.headers["user-agent"] },
+      { ip: req.ip, userAgent: req.headers?.["user-agent"] },
     );
   }
 
@@ -379,14 +428,14 @@ export class AuthController {
   @Post("delegation/complete")
   async completeDelegation(
     @Body() dto: { delegateWalletId: string; signature: string },
-    @Request() req,
+    @Request() req: AuthenticatedHttpRequest,
   ) {
-    const userId = req.user.sub || req.user.id;
+    const userId = this.requireUserId(req);
     return this.delegationService.completeDelegation(
       userId,
       dto.delegateWalletId,
       dto.signature,
-      { ip: req.ip, userAgent: req.headers["user-agent"] },
+      { ip: req.ip, userAgent: req.headers?.["user-agent"] },
     );
   }
 
@@ -394,19 +443,19 @@ export class AuthController {
   @Post("delegation/:delegationId/revoke")
   async revokeDelegation(
     @Param("delegationId") delegationId: string,
-    @Request() req,
+    @Request() req: AuthenticatedHttpRequest,
   ) {
-    const userId = req.user.sub || req.user.id;
+    const userId = this.requireUserId(req);
     return this.delegationService.revokeDelegation(userId, delegationId, {
       ip: req.ip,
-      userAgent: req.headers["user-agent"],
+      userAgent: req.headers?.["user-agent"],
     });
   }
 
   @UseGuards(JwtAuthGuard)
   @Get("delegations")
-  async getUserDelegations(@Request() req) {
-    const userId = req.user.sub || req.user.id;
+  async getUserDelegations(@Request() req: AuthenticatedHttpRequest) {
+    const userId = this.requireUserId(req);
     return this.delegationService.getUserDelegations(userId);
   }
 
@@ -414,9 +463,9 @@ export class AuthController {
   @Get("delegations/wallet/:walletId")
   async getWalletDelegations(
     @Param("walletId") walletId: string,
-    @Request() req,
+    @Request() req: AuthenticatedHttpRequest,
   ) {
-    const userId = req.user.sub || req.user.id;
+    const userId = this.requireUserId(req);
     return this.delegationService.getWalletDelegations(walletId, userId);
   }
 
@@ -445,21 +494,24 @@ export class AuthController {
   @Public()
   @Post("register")
   @ApiOperation({ summary: "Register with email and password" })
-  async register(@Body() dto: RegisterDto, @Request() req) {
+  async register(
+    @Body() dto: RegisterDto,
+    @Request() req: AuthenticatedHttpRequest,
+  ) {
     return this.enhancedAuthService.register(
       dto,
-      req.ip,
-      req.headers["user-agent"],
+      req.ip ?? "unknown",
+      req.headers?.["user-agent"],
     );
   }
 
   @Post("login")
   @ApiOperation({ summary: "Login with email and password" })
-  async login(@Body() dto: LoginDto, @Request() req) {
+  async login(@Body() dto: LoginDto, @Request() req: AuthenticatedHttpRequest) {
     return this.enhancedAuthService.login(
       dto,
-      req.ip,
-      req.headers["user-agent"],
+      req.ip ?? "unknown",
+      req.headers?.["user-agent"],
     );
   }
 
@@ -467,16 +519,18 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Logout and invalidate current token" })
-  async logout(@Request() req) {
-    const { jti, exp, sub: userId } = req.user;
+  async logout(@Request() req: AuthenticatedHttpRequest) {
+    const jti = req.user?.jti;
+    const exp = req.user?.exp;
+    const userId = req.user?.sub;
     // Revoke access token jti if it exists
     if (jti && exp) {
       this.tokenBlacklistService.revoke(jti, exp * 1000); // exp is in seconds, convert to ms
     }
     // Revoke all refresh tokens for this user
-    await this.enhancedAuthService.revokeAllRefreshTokens(userId);
-    // Invalidate access tokens on other devices that this user still holds
     if (userId) {
+      await this.enhancedAuthService.revokeAllRefreshTokens(userId);
+      // Invalidate access tokens on other devices that this user still holds
       await this.tokenBlacklistService.revokeSubjectSessions(userId);
     }
     return { message: "Logged out successfully" };
@@ -486,8 +540,11 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Check authentication status" })
-  async getStatus(@Request() req) {
-    const user = await this.enhancedAuthService.validateUser(req.user.sub);
+  async getStatus(@Request() req: AuthenticatedHttpRequest) {
+    const userId = req.user?.sub;
+    const user = userId
+      ? await this.enhancedAuthService.validateUser(userId)
+      : null;
     if (!user) {
       return { isAuthenticated: false, user: null };
     }
@@ -511,14 +568,14 @@ export class AuthController {
     description:
       "Returns assigned role, granular permissions, and UI action enablement capabilities.",
   })
-  async getCapabilities(@Request() req) {
-    const rawRole = req.user.role ?? (req.user.roles?.[0] || Role.USER);
+  async getCapabilities(@Request() req: AuthenticatedHttpRequest) {
+    const rawRole = req.user?.role ?? (req.user?.roles?.[0] || Role.USER);
     const role = normalizeRole(rawRole);
     const permissions = getRolePermissions(role);
     const { capabilities, allowedActions } = evaluateUiPolicies(role);
 
     return {
-      userId: req.user.sub || req.user.id,
+      userId: req.user?.sub || req.user?.id,
       role,
       roles: [role],
       permissions,
@@ -531,8 +588,8 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: "List permissions granted to authenticated user" })
-  async getPermissions(@Request() req) {
-    const rawRole = req.user.role ?? (req.user.roles?.[0] || Role.USER);
+  async getPermissions(@Request() req: AuthenticatedHttpRequest) {
+    const rawRole = req.user?.role ?? (req.user?.roles?.[0] || Role.USER);
     const role = normalizeRole(rawRole);
     return {
       role,
@@ -540,4 +597,3 @@ export class AuthController {
     };
   }
 }
-

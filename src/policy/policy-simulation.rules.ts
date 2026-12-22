@@ -22,72 +22,17 @@ import type {
   TradingPolicy,
 } from "./policy.types";
 
-export const DEFAULT_MAX_SNAPSHOT_AGE_SECONDS = 300;
+import {
+  DEFAULT_MAX_SNAPSHOT_AGE_SECONDS,
+  DEFAULT_TRADING_POLICY,
+  DEFAULT_DEFI_ADAPTER_POLICY,
+  DEFAULT_PORTFOLIO_REBALANCING_POLICY,
+  DEFAULT_AUTH_ACCESS_POLICY,
+  DEFAULT_NOTIFICATION_ROUTING_POLICY,
+  defaultDomainPolicies,
+} from "./policy-simulation.defaults";
 
-export const DEFAULT_TRADING_POLICY: TradingPolicy = {
-  enabled: true,
-  maxOrderAmount: 100_000,
-  allowedAssets: undefined,
-  allowedSides: ["buy", "sell"],
-};
-
-export const DEFAULT_DEFI_ADAPTER_POLICY: DeFiAdapterPolicy = {
-  enabledAdapters: ["aave", "compound"],
-  allowedChains: ["stellar", "ethereum", "polygon"],
-  maxSlippageBps: 100,
-  minHealthFactor: 1.25,
-  emergencyExitOnly: false,
-};
-
-export const DEFAULT_PORTFOLIO_REBALANCING_POLICY: PortfolioRebalancingPolicy = {
-  autoRebalanceEnabled: true,
-  minTradeSizeUsd: 10,
-  maxSingleAssetWeightPct: 75,
-  driftThresholdPct: 5,
-};
-
-export const DEFAULT_AUTH_ACCESS_POLICY: AuthAccessPolicy = {
-  requireMfaForSensitiveActions: false,
-  minKycTier: 1,
-  sessionTtlMinutes: 60,
-  revokeUnverifiedSessions: false,
-  disallowedRoles: [],
-};
-
-export const DEFAULT_NOTIFICATION_ROUTING_POLICY: NotificationRoutingPolicy = {
-  mandatorySecurityChannels: ["email", "in_app"],
-  digestWindowMinutes: 15,
-  suppressMarketingChannels: false,
-  maxDeliveryRetries: 3,
-};
-
-export function defaultDomainPolicies(): DomainPolicyMap {
-  return {
-    trading: {
-      ...DEFAULT_TRADING_POLICY,
-      allowedSides: [...DEFAULT_TRADING_POLICY.allowedSides],
-    },
-    defi_adapters: {
-      ...DEFAULT_DEFI_ADAPTER_POLICY,
-      enabledAdapters: [...DEFAULT_DEFI_ADAPTER_POLICY.enabledAdapters],
-      allowedChains: [...DEFAULT_DEFI_ADAPTER_POLICY.allowedChains],
-    },
-    portfolio_rebalancing: {
-      ...DEFAULT_PORTFOLIO_REBALANCING_POLICY,
-    },
-    auth_access: {
-      ...DEFAULT_AUTH_ACCESS_POLICY,
-      disallowedRoles: [...DEFAULT_AUTH_ACCESS_POLICY.disallowedRoles],
-    },
-    notification_routing: {
-      ...DEFAULT_NOTIFICATION_ROUTING_POLICY,
-      mandatorySecurityChannels: [
-        ...DEFAULT_NOTIFICATION_ROUTING_POLICY.mandatorySecurityChannels,
-      ],
-    },
-  };
-}
-
+export * from "./policy-simulation.defaults";
 /**
  * Redacts/masks user, account, or wallet identifiers so maintainer simulation
  * previews never expose raw wallet addresses, session tokens, or unmasked PII.
@@ -436,11 +381,15 @@ export function validateProposedPolicy<D extends PolicyDomain>(
       errors.push("Trading policy maxOrderAmount must be a finite number > 0.");
     }
     if (!Array.isArray(p.allowedSides) || p.allowedSides.length === 0) {
-      errors.push("Trading policy allowedSides must contain at least one side ('buy' or 'sell').");
+      errors.push(
+        "Trading policy allowedSides must contain at least one side ('buy' or 'sell').",
+      );
     } else if (
       p.allowedSides.some((side) => side !== "buy" && side !== "sell")
     ) {
-      errors.push("Trading policy allowedSides may only contain 'buy' or 'sell'.");
+      errors.push(
+        "Trading policy allowedSides may only contain 'buy' or 'sell'.",
+      );
     }
   } else if (domain === "defi_adapters") {
     const p = policy as DeFiAdapterPolicy;
@@ -449,14 +398,18 @@ export function validateProposedPolicy<D extends PolicyDomain>(
       p.maxSlippageBps <= 0 ||
       p.maxSlippageBps > 5_000
     ) {
-      errors.push("DeFi adapter policy maxSlippageBps must be between 1 and 5000 bps.");
+      errors.push(
+        "DeFi adapter policy maxSlippageBps must be between 1 and 5000 bps.",
+      );
     }
     if (
       !Number.isFinite(p.minHealthFactor) ||
       p.minHealthFactor < 1.0 ||
       p.minHealthFactor > 10.0
     ) {
-      errors.push("DeFi adapter policy minHealthFactor must be between 1.0 and 10.0.");
+      errors.push(
+        "DeFi adapter policy minHealthFactor must be between 1.0 and 10.0.",
+      );
     }
     if (!p.emergencyExitOnly && p.enabledAdapters.length === 0) {
       errors.push(
@@ -464,12 +417,16 @@ export function validateProposedPolicy<D extends PolicyDomain>(
       );
     }
     if (p.allowedChains.length === 0) {
-      errors.push("DeFi adapter policy allowedChains must include at least one chain.");
+      errors.push(
+        "DeFi adapter policy allowedChains must include at least one chain.",
+      );
     }
   } else if (domain === "portfolio_rebalancing") {
     const p = policy as PortfolioRebalancingPolicy;
     if (!Number.isFinite(p.minTradeSizeUsd) || p.minTradeSizeUsd < 0) {
-      errors.push("Portfolio policy minTradeSizeUsd must be a non-negative number.");
+      errors.push(
+        "Portfolio policy minTradeSizeUsd must be a non-negative number.",
+      );
     }
     if (
       !Number.isFinite(p.maxSingleAssetWeightPct) ||
@@ -798,13 +755,20 @@ export function simulatePolicyChange<D extends PolicyDomain>(
   };
 }
 
+const MAX_FUTURE_CLOCK_SKEW_SECONDS = 60;
+
 function computeAgeSeconds(asOf: string, observedAt: string): number {
   const nowMs = Date.parse(asOf);
   const obsMs = Date.parse(observedAt);
   if (!Number.isFinite(nowMs) || !Number.isFinite(obsMs)) {
     return Number.POSITIVE_INFINITY;
   }
-  return Math.max(0, (nowMs - obsMs) / 1000);
+  const deltaSec = (nowMs - obsMs) / 1000;
+  // Treat snapshots far in the future as stale/untrusted rather than 0s old.
+  if (deltaSec < -MAX_FUTURE_CLOCK_SKEW_SECONDS) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return Math.max(0, deltaSec);
 }
 
 function computePolicyDiffs<D extends PolicyDomain>(
@@ -853,7 +817,10 @@ function computePolicyDiffs<D extends PolicyDomain>(
         changeType = next > prev ? "tightened" : "relaxed";
       }
     } else if (Array.isArray(prev) && Array.isArray(next)) {
-      if (field === "disallowedRoles" || field === "mandatorySecurityChannels") {
+      if (
+        field === "disallowedRoles" ||
+        field === "mandatorySecurityChannels"
+      ) {
         changeType = next.length > prev.length ? "tightened" : "relaxed";
       } else {
         changeType = next.length < prev.length ? "tightened" : "relaxed";
@@ -908,7 +875,12 @@ function evaluateTradingPolicyImpact(
     const asset = trade.asset.trim().toUpperCase();
     const side = trade.side as TradeSide;
 
-    const wasAllowed = isTradeAllowedByPolicy(trade.amount, asset, side, current);
+    const wasAllowed = isTradeAllowedByPolicy(
+      trade.amount,
+      asset,
+      side,
+      current,
+    );
     const nowAllowed = isTradeAllowedByPolicy(
       trade.amount,
       asset,
@@ -926,7 +898,12 @@ function evaluateTradingPolicyImpact(
           impactType: "blocked",
           reversible: false,
           reason: nowAllowed.reason,
-          beforeState: { status: "eligible", asset, amount: trade.amount, side },
+          beforeState: {
+            status: "eligible",
+            asset,
+            amount: trade.amount,
+            side,
+          },
           afterState: {
             status: "rejected",
             violationCode: nowAllowed.code,
@@ -941,7 +918,8 @@ function evaluateTradingPolicyImpact(
   if (rejectedTradeCount > 0) {
     sideEffects.push({
       code: "PENDING_TRADES_REJECTED",
-      severity: rejectedTradeCount >= 2 || !proposed.enabled ? "high" : "warning",
+      severity:
+        rejectedTradeCount >= 2 || !proposed.enabled ? "high" : "warning",
       subsystem: "trading",
       description: `${rejectedTradeCount} pending trade(s) will be rejected under the proposed trading policy.`,
       estimatedAffectedCount: rejectedTradeCount,
@@ -1166,7 +1144,7 @@ function evaluateDeFiAdapterPolicyImpact(
       rollbackProcedure:
         "Revert DeFi adapter policy immediately to stop unsubmitted jobs in 'defi-emergency-exit', then reconcile already settled on-chain transactions.",
       recoverySteps: [
-        "Pause 'defi-emergency-exit' Bull queue before reverting config to halt in-flight unwinds.",
+        "Pause 'defi-emergency-exit' BullMQ queue before reverting config to halt in-flight unwinds.",
         "Restore enabledAdapters, minHealthFactor, and emergencyExitOnly to previous values.",
         "Run Stellar/EVM position reconciliation to re-sync positions that already exited on-chain.",
       ],

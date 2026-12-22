@@ -344,7 +344,9 @@ export class SessionRecoveryService {
 
     // Consume challenge
     const challengeId = this.challengeService.extractChallengeId(message);
-    const challenge = this.challengeService.consumeChallenge(challengeId);
+    const challenge = challengeId
+      ? this.challengeService.consumeChallenge(challengeId)
+      : null;
 
     if (!challenge) {
       throw new UnauthorizedException("Challenge expired or invalid");

@@ -7,6 +7,7 @@ import {
   Request,
   HttpCode,
   HttpStatus,
+  UnauthorizedException,
 } from "@nestjs/common";
 import {
   ApiTags,
@@ -15,12 +16,13 @@ import {
   ApiResponse,
 } from "@nestjs/swagger";
 import { JwtAuthGuard } from "./guards/jwt-auth.guard";
-import { RolesGuard } from "../../common/guard/roles.guard";
-import { Roles } from "../../common/decorators/roles.decorator";
-import { Role } from "../../common/guard/roles.enum";
+import { RolesGuard } from "src/common/guard/roles.guard";
+import { Roles } from "src/common/decorators/roles.decorator";
+import { Role } from "src/common/guard/roles.enum";
 import { AdminTwoFactorGuard } from "./guards/admin-two-factor.guard";
 import { ImpersonationService } from "./impersonation.service";
 import { AllowImpersonation } from "./decorators/allow-impersonation.decorator";
+import { AuthenticatedHttpRequest } from "./strategies/interfaces/auth-strategy.interface";
 import {
   StartImpersonationDto,
   StopImpersonationDto,
@@ -41,7 +43,8 @@ export class ImpersonationController {
   @UseGuards(JwtAuthGuard, RolesGuard, AdminTwoFactorGuard)
   @ApiBearerAuth()
   @ApiOperation({
-    summary: "Start a time-bounded, scoped maintainer impersonation / support access session (Admin only)",
+    summary:
+      "Start a time-bounded, scoped maintainer impersonation / support access session (Admin only)",
     description:
       "Initiates a support session with immutable hash-chained audit logging, automatic expiration, and user-safe notifications.",
   })
@@ -51,15 +54,18 @@ export class ImpersonationController {
     type: ImpersonationSessionResponseDto,
   })
   async startImpersonation(
-    @Request() req,
+    @Request() req: AuthenticatedHttpRequest,
     @Body() dto: StartImpersonationDto,
   ) {
-    const adminId = req.user.sub || req.user.id;
+    const adminId = req.user?.sub || req.user?.id;
+    if (!adminId) {
+      throw new UnauthorizedException("Authenticated admin ID is required");
+    }
     return this.impersonationService.startImpersonation(
       adminId,
       dto.targetUserId,
-      req.ip,
-      req.headers["user-agent"],
+      req.ip ?? "unknown",
+      req.headers?.["user-agent"],
       {
         reason: dto.reason,
         ticketId: dto.ticketId,
@@ -80,18 +86,21 @@ export class ImpersonationController {
       "Revokes the session token, commits the termination event to the immutable audit trail, and clears active session notices.",
   })
   async stopImpersonation(
-    @Request() req,
+    @Request() req: AuthenticatedHttpRequest,
     @Body() dto: StopImpersonationDto,
   ) {
-    const adminId = req.user.impersonatorId || req.user.sub || req.user.id;
+    const adminId = req.user?.impersonatorId || req.user?.sub || req.user?.id;
+    if (!adminId) {
+      throw new UnauthorizedException("Authenticated admin ID is required");
+    }
     return this.impersonationService.stopImpersonation(
       adminId,
       dto.targetUserId,
-      req.ip,
-      req.headers["user-agent"],
+      req.ip ?? "unknown",
+      req.headers?.["user-agent"],
       {
         reason: dto.reason,
-        jti: req.user.jti,
+        jti: req.user?.jti,
       },
     );
   }
@@ -110,8 +119,13 @@ export class ImpersonationController {
     description: "Active support notice information",
     type: SupportNoticeResponseDto,
   })
-  async getActiveNotice(@Request() req): Promise<SupportNoticeResponseDto> {
-    const userId = req.user.sub || req.user.id;
+  async getActiveNotice(
+    @Request() req: AuthenticatedHttpRequest,
+  ): Promise<SupportNoticeResponseDto> {
+    const userId = req.user?.sub || req.user?.id;
+    if (!userId) {
+      throw new UnauthorizedException("Authenticated user ID is required");
+    }
     return this.impersonationService.getActiveNotice(userId);
   }
 }

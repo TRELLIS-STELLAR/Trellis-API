@@ -33,9 +33,8 @@ export class CacheReconciliationService {
     changed: boolean;
     cacheInvalidated: string[];
   }> {
-    const { transaction, audits } = await this.reconciliationService.getTransaction(
-      transactionId,
-    );
+    const { transaction, audits } =
+      await this.reconciliationService.getTransaction(transactionId);
 
     const invalidatedKeys: string[] = [];
 
@@ -48,7 +47,10 @@ export class CacheReconciliationService {
 
     // Invalidate invoice-specific cache if matched
     if (transaction.invoiceId) {
-      const invoiceCacheKey = this.getCacheKey("invoice", transaction.invoiceId);
+      const invoiceCacheKey = this.getCacheKey(
+        "invoice",
+        transaction.invoiceId,
+      );
       if (await this.cacheService.has(invoiceCacheKey)) {
         await this.cacheService.del(invoiceCacheKey);
         invalidatedKeys.push(invoiceCacheKey);
@@ -64,7 +66,10 @@ export class CacheReconciliationService {
 
     // Invalidate account-level cache
     if (transaction.destinationAccount) {
-      const accountKey = this.getCacheKey("account", transaction.destinationAccount);
+      const accountKey = this.getCacheKey(
+        "account",
+        transaction.destinationAccount,
+      );
       if (await this.cacheService.has(accountKey)) {
         await this.cacheService.del(accountKey);
         invalidatedKeys.push(accountKey);
@@ -81,7 +86,7 @@ export class CacheReconciliationService {
     const hasChanges = invalidatedKeys.length > 0;
 
     if (hasChanges) {
-      this.logger.info(
+      this.logger.log(
         {
           transactionId,
           invalidatedCount: invalidatedKeys.length,
@@ -101,9 +106,7 @@ export class CacheReconciliationService {
    * Detect cache-source divergence for a transaction.
    * Compares cached state with database state and reports differences.
    */
-  async detectCacheDrift(
-    transactionId: string,
-  ): Promise<{
+  async detectCacheDrift(transactionId: string): Promise<{
     hasDrift: boolean;
     driftDetails?: {
       field: string;
@@ -121,9 +124,8 @@ export class CacheReconciliationService {
     const lastSyncTime = lastSyncStr ? new Date(lastSyncStr) : undefined;
 
     // Get source state
-    const { transaction } = await this.reconciliationService.getTransaction(
-      transactionId,
-    );
+    const { transaction } =
+      await this.reconciliationService.getTransaction(transactionId);
 
     // Detect drift by comparing key fields
     const driftDetails: Array<{
@@ -133,7 +135,8 @@ export class CacheReconciliationService {
     }> = [];
 
     if (cached) {
-      const cachedTxn = typeof cached === "string" ? JSON.parse(cached) : cached;
+      const cachedTxn =
+        typeof cached === "string" ? JSON.parse(cached) : cached;
 
       // Compare critical fields
       const fieldsToCompare = ["status", "amount", "invoiceId", "memo"];
@@ -150,7 +153,8 @@ export class CacheReconciliationService {
       }
     }
 
-    const hasDrift = driftDetails.length > 0 || (cached === null && transaction);
+    const hasDrift =
+      driftDetails.length > 0 || (cached === null && Boolean(transaction));
 
     if (hasDrift) {
       this.logger.warn(
@@ -170,18 +174,28 @@ export class CacheReconciliationService {
    * Warm cache from database source.
    * Rebuilds cache for a transaction from authoritative DB state.
    */
-  async warmCacheFromSource(transactionId: string, ttlSeconds = 3600): Promise<void> {
-    const { transaction, audits } = await this.reconciliationService.getTransaction(
-      transactionId,
-    );
+  async warmCacheFromSource(
+    transactionId: string,
+    ttlSeconds = 3600,
+  ): Promise<void> {
+    const { transaction, audits } =
+      await this.reconciliationService.getTransaction(transactionId);
 
     const txnKey = this.getCacheKey("txn", transactionId);
     const syncTimeKey = this.getCacheKey("txn:sync", transactionId);
 
     // Cache the transaction state
-    await this.cacheService.set(txnKey, JSON.stringify(transaction), ttlSeconds);
+    await this.cacheService.set(
+      txnKey,
+      JSON.stringify(transaction),
+      ttlSeconds,
+    );
     // Track when cache was synced
-    await this.cacheService.set(syncTimeKey, new Date().toISOString(), ttlSeconds);
+    await this.cacheService.set(
+      syncTimeKey,
+      new Date().toISOString(),
+      ttlSeconds,
+    );
 
     // Cache audit trail if recent
     const recentAudits = audits.slice(0, 10);
@@ -215,7 +229,7 @@ export class CacheReconciliationService {
     }
 
     if (invalidatedCount > 0) {
-      this.logger.info(
+      this.logger.log(
         { invalidatedCount, pattern },
         "Bulk cache invalidation completed",
       );

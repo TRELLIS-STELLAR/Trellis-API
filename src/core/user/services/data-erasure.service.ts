@@ -1,7 +1,7 @@
 import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { IsNull, Not, Repository } from "typeorm";
-import { User } from "../../core/user/entities/user.entity";
+import { User } from "src/core/user/entities/user.entity";
 
 /**
  * Right-to-be-forgotten erasure (issue #141).
@@ -51,7 +51,15 @@ export class DataErasureService {
    * Kept as a list rather than derived from the column names so that adding a
    * new PII column is a deliberate act with a test, not an accident.
    */
-  static readonly PII_FIELDS: ReadonlyArray<"username" | "email" | "password" | "firstName" | "lastName" | "phone" | "avatarUrl"> = [
+  static readonly PII_FIELDS: ReadonlyArray<
+    | "username"
+    | "email"
+    | "password"
+    | "firstName"
+    | "lastName"
+    | "phone"
+    | "avatarUrl"
+  > = [
     "username",
     "email",
     "password",
@@ -76,7 +84,9 @@ export class DataErasureService {
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
     /** Optional: revokes refresh tokens and sessions for the erased user. */
-    private readonly sessionRevoker?: { revokeAllForUser(userId: string): Promise<number> },
+    private readonly sessionRevoker?: {
+      revokeAllForUser(userId: string): Promise<number>;
+    },
   ) {}
 
   /**
@@ -114,7 +124,10 @@ export class DataErasureService {
    * anonymised matches the placeholder, so a second call is a no-op rather than
    * a second rewrite.
    */
-  async eraseUser(userId: string, options: { softDelete?: boolean } = {}): Promise<ErasureResult> {
+  async eraseUser(
+    userId: string,
+    options: { softDelete?: boolean } = {},
+  ): Promise<ErasureResult> {
     const user = await this.userRepository.findOne({ where: { id: userId } });
     if (!user) {
       throw new NotFoundException(`No user with id ${userId}`);
@@ -152,7 +165,10 @@ export class DataErasureService {
 
     // Verification state is meaningless once the address is gone.
     if ("emailVerified" in user && (user as any).emailVerified) {
-      await this.userRepository.update({ id: userId }, { emailVerified: false });
+      await this.userRepository.update(
+        { id: userId },
+        { emailVerified: false },
+      );
     }
 
     let revokedSessions = 0;

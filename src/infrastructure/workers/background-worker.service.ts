@@ -1,7 +1,17 @@
-import { Injectable, Logger, OnModuleInit } from "@nestjs/common";
-import { InjectQueue } from "@nestjs/bull";
-import { Queue } from "bull";
-import { JobStatus, WorkerJob, RetryPolicy, DEFAULT_RETRY_POLICY, WorkerJobPayload, JobPriority, TERMINAL_STATUSES, JobCleanupFn } from "./worker.interface";
+import { Injectable, Logger, OnModuleInit, Optional } from "@nestjs/common";
+import { EventEmitter2 } from "@nestjs/event-emitter";
+import { InjectQueue } from "@nestjs/bullmq";
+import { Queue } from "bullmq";
+import {
+  JobStatus,
+  WorkerJob,
+  RetryPolicy,
+  DEFAULT_RETRY_POLICY,
+  WorkerJobPayload,
+  JobPriority,
+  TERMINAL_STATUSES,
+  JobCleanupFn,
+} from "./worker.interface";
 import {
   withTraceContext,
   runTracedJob,
@@ -22,10 +32,14 @@ export class BackgroundWorkerService implements OnModuleInit {
   private readonly policies = new Map<string, RetryPolicy>();
   private readonly cleanupHandlers = new Map<string, JobCleanupFn>();
 
+  private readonly concurrencyLimiter: ConcurrencyLimiterService;
+
   constructor(
     @InjectQueue("background-jobs") private readonly queue: Queue,
-    private readonly concurrencyLimiter: ConcurrencyLimiterService,
+    @Optional() concurrencyLimiter?: ConcurrencyLimiterService,
   ) {
+    this.concurrencyLimiter =
+      concurrencyLimiter ?? new ConcurrencyLimiterService(new EventEmitter2());
     // Register default policies eagerly so they exist even when the module
     // is instantiated outside the Nest lifecycle (e.g. in unit tests).
     this.registerDefaultPolicies();
@@ -33,15 +47,29 @@ export class BackgroundWorkerService implements OnModuleInit {
 
   onModuleInit() {
     this.registerDefaultPolicies();
-    this.setupEventListeners();
   }
 
   private registerDefaultPolicies() {
     const defaults: Record<string, Partial<RetryPolicy>> = {
-      "webhook.delivery": { maxAttempts: 5, backoffMs: 2000, backoffMultiplier: 2, maxBackoffMs: 60000 },
-      "email.send": { maxAttempts: 3, backoffMs: 1000, backoffMultiplier: 2, maxBackoffMs: 30000 },
+      "webhook.delivery": {
+        maxAttempts: 5,
+        backoffMs: 2000,
+        backoffMultiplier: 2,
+        maxBackoffMs: 60000,
+      },
+      "email.send": {
+        maxAttempts: 3,
+        backoffMs: 1000,
+        backoffMultiplier: 2,
+        maxBackoffMs: 30000,
+      },
       "data.export": { maxAttempts: 2, backoffMs: 5000, maxBackoffMs: 60000 },
-      "reconciliation.sync": { maxAttempts: 4, backoffMs: 3000, backoffMultiplier: 1.5, maxBackoffMs: 120000 },
+      "reconciliation.sync": {
+        maxAttempts: 4,
+        backoffMs: 3000,
+        backoffMultiplier: 1.5,
+        maxBackoffMs: 120000,
+      },
     };
 
     for (const [type, policy] of Object.entries(defaults)) {
@@ -49,41 +77,52 @@ export class BackgroundWorkerService implements OnModuleInit {
     }
   }
 
-  private setupEventListeners() {
-    this.queue.on("active", (job) => {
-      // Track when job starts processing (no concurrency slot acquired here,
-      // that happens at enqueue time)
-      this.updateJobStatus(job.id.toString(), JobStatus.ACTIVE);
-    });
+  handleJobActive(jobId: string) {
+    this.updateJobStatus(jobId, JobStatus.ACTIVE);
+  }
 
-    this.queue.on("completed", (job) => {
-      this.updateJobStatus(job.id.toString(), JobStatus.COMPLETED, { result: job.returnvalue });
-      this.concurrencyLimiter.release(job.id.toString());
-      this.logger.log(`Job ${job.id} completed`);
-    });
+  handleJobCompleted(jobId: string, result: unknown) {
+    this.updateJobStatus(jobId, JobStatus.COMPLETED, { result });
+    this.concurrencyLimiter.release(jobId);
+    this.logger.log(`Job ${jobId} completed`);
+  }
 
-    this.queue.on("failed", (job, err) => {
-      const workerJob = this.jobStore.get(job.id.toString());
-      const attempts = job.attemptsMade;
-      const maxAttempts = workerJob?.maxAttempts ?? DEFAULT_RETRY_POLICY.maxAttempts;
+  handleJobFailed(
+    jobId: string,
+    failedReason: string,
+    attemptsMade?: number,
+    configuredAttempts?: number,
+  ) {
+    const workerJob = this.jobStore.get(jobId);
+    const attempts = attemptsMade ?? (workerJob ? workerJob.attempts + 1 : 1);
+    const maxAttempts =
+      workerJob?.maxAttempts ??
+      configuredAttempts ??
+      DEFAULT_RETRY_POLICY.maxAttempts;
+    if (workerJob) workerJob.attempts = attempts;
 
-      // job.error is served by the inspection endpoints, so it is redacted.
-      const error = sanitizeErrorMessage(String(err?.message ?? err));
-      const correlation = workerJob?.correlationId ? ` [correlationId=${workerJob.correlationId}]` : "";
-      if (attempts >= maxAttempts) {
-        this.updateJobStatus(job.id.toString(), JobStatus.DEAD_LETTER, { error });
-        this.concurrencyLimiter.release(job.id.toString());
-        this.logger.warn(`Job ${job.id} moved to dead-letter queue after ${attempts} attempts${correlation}`);
-      } else {
-        this.updateJobStatus(job.id.toString(), JobStatus.FAILED, { error });
-        // Don't release on transient failure — job will retry
-        this.logger.error(`Job ${job.id} failed (attempt ${attempts}/${maxAttempts}): ${error}${correlation}`);
-      }
-    });
+    // job.error is served by the inspection endpoints, so it is redacted.
+    const error = sanitizeErrorMessage(failedReason);
+    const correlation = workerJob?.correlationId
+      ? ` [correlationId=${workerJob.correlationId}]`
+      : "";
+    if (attempts >= maxAttempts) {
+      this.updateJobStatus(jobId, JobStatus.DEAD_LETTER, { error });
+      this.concurrencyLimiter.release(jobId);
+      this.logger.warn(
+        `Job ${jobId} moved to dead-letter queue after ${attempts} attempts${correlation}`,
+      );
+    } else {
+      this.updateJobStatus(jobId, JobStatus.FAILED, { error });
+      // Don't release on transient failure — job will retry
+      this.logger.error(
+        `Job ${jobId} failed (attempt ${attempts}/${maxAttempts}): ${error}${correlation}`,
+      );
+    }
+  }
 
-    this.queue.on("progress", (job, progress) => {
-      this.logger.debug(`Job ${job.id} progress: ${progress}%`);
-    });
+  handleJobProgress(jobId: string, progress: unknown) {
+    this.logger.debug(`Job ${jobId} progress: ${JSON.stringify(progress)}`);
   }
 
   async enqueue<T>(payload: WorkerJobPayload): Promise<WorkerJob> {
@@ -113,7 +152,7 @@ export class BackgroundWorkerService implements OnModuleInit {
 
     this.jobStore.set(id, job);
 
-    // Acquire concurrency slot before enqueuing to Bull
+    // Acquire concurrency slot before enqueuing to BullMQ
     try {
       await this.concurrencyLimiter.acquire(id);
     } catch (err) {
@@ -122,7 +161,7 @@ export class BackgroundWorkerService implements OnModuleInit {
       throw err;
     }
 
-    const bullJob = await this.queue.add(
+    await this.queue.add(
       type,
       // Stamp the active W3C trace context so the worker-side processing
       // span is parented to the originating HTTP request span.
@@ -158,19 +197,30 @@ export class BackgroundWorkerService implements OnModuleInit {
     if (status) {
       jobs = jobs.filter((j) => j.status === status);
     }
-    return jobs.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, limit);
+    return jobs
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, limit);
   }
 
   async retryJob(id: string): Promise<WorkerJob | null> {
     const job = this.jobStore.get(id);
     if (!job) return null;
 
-    if (job.status !== JobStatus.FAILED && job.status !== JobStatus.DEAD_LETTER) {
+    if (
+      job.status !== JobStatus.FAILED &&
+      job.status !== JobStatus.DEAD_LETTER
+    ) {
       this.logger.warn(`Cannot retry job ${id}: status is ${job.status}`);
       return null;
     }
 
     const policy = this.policies.get(job.type) || DEFAULT_RETRY_POLICY;
+    const previousState = {
+      attempts: job.attempts,
+      status: job.status,
+      updatedAt: job.updatedAt,
+      error: job.error,
+    };
     job.attempts = 0;
     job.status = JobStatus.PENDING;
     job.updatedAt = new Date();
@@ -180,34 +230,55 @@ export class BackgroundWorkerService implements OnModuleInit {
     try {
       await this.concurrencyLimiter.acquire(id);
     } catch (err) {
-      this.logger.error(`Cannot retry job ${id}: ${err instanceof Error ? err.message : String(err)}`);
+      Object.assign(job, previousState);
+      this.logger.error(
+        `Cannot retry job ${id}: ${err instanceof Error ? err.message : String(err)}`,
+      );
       throw err;
     }
 
-    await this.queue.add(
-      job.type,
-      withTraceContext(
-        {
-          ...job.payload,
-          _jobId: job.id,
-          _schemaVersion: job.schemaVersion,
-          _retry: true,
-          // A manual retry keeps the ORIGINAL correlation ID, not the caller's.
-          ...(job.correlationId && { [JOB_CORRELATION_FIELD]: job.correlationId }),
-        },
-        // Preserve the ORIGINAL request trace across retries.
-        extractJobContext({ __trace: (job.payload as { __trace?: object })?.__trace }) as never,
-      ),
-      {
-        jobId: job.id,
-        priority: this.mapPriority(job.priority),
-        attempts: policy.maxAttempts,
-        backoff: { type: "exponential", delay: job.backoffMs },
-        delay: 0,
-        removeOnComplete: 100,
-        removeOnFail: 200,
-      },
-    );
+    try {
+      const bullJob = await this.queue.getJob(id);
+      if (bullJob) {
+        await bullJob.retry("failed", {
+          resetAttemptsMade: true,
+          resetAttemptsStarted: true,
+        });
+      } else {
+        await this.queue.add(
+          job.type,
+          withTraceContext(
+            {
+              ...job.payload,
+              _jobId: job.id,
+              _schemaVersion: job.schemaVersion,
+              _retry: true,
+              // A manual retry keeps the ORIGINAL correlation ID, not the caller's.
+              ...(job.correlationId && {
+                [JOB_CORRELATION_FIELD]: job.correlationId,
+              }),
+            },
+            // Preserve the ORIGINAL request trace across retries.
+            extractJobContext({
+              __trace: (job.payload as { __trace?: object })?.__trace,
+            }) as never,
+          ),
+          {
+            jobId: job.id,
+            priority: this.mapPriority(job.priority),
+            attempts: policy.maxAttempts,
+            backoff: { type: "exponential", delay: job.backoffMs },
+            delay: 0,
+            removeOnComplete: 100,
+            removeOnFail: 200,
+          },
+        );
+      }
+    } catch (err) {
+      this.concurrencyLimiter.release(id);
+      Object.assign(job, previousState);
+      throw err;
+    }
 
     this.updateJobStatus(id, JobStatus.ACTIVE);
     this.logger.log(`Retrying job ${id}`);
@@ -226,7 +297,7 @@ export class BackgroundWorkerService implements OnModuleInit {
   /**
    * Request cancellation of a pending or active job.
    *
-   * - Pending / delayed jobs are removed from the Bull queue immediately and
+   * - Pending / delayed jobs are removed from the BullMQ queue immediately and
    *   their status set to CANCELLED.
    * - Active jobs have `cancelRequested` set to true; the worker checks this
    *   flag between processing steps and cooperates by stopping early. The
@@ -245,10 +316,12 @@ export class BackgroundWorkerService implements OnModuleInit {
 
     if (job.status === JobStatus.ACTIVE) {
       // Signal the worker to stop cooperatively; status transitions when it
-      // acknowledges (or when the Bull job is forcibly removed on timeout).
+      // acknowledges (or when the BullMQ job is forcibly removed on timeout).
       job.cancelRequested = true;
       job.updatedAt = new Date();
-      this.logger.log(`Cancel requested for active job ${id} (type=${job.type})`);
+      this.logger.log(
+        `Cancel requested for active job ${id} (type=${job.type})`,
+      );
       return true;
     }
 
@@ -259,7 +332,9 @@ export class BackgroundWorkerService implements OnModuleInit {
         await bullJob.remove();
       }
     } catch (err) {
-      this.logger.warn(`Could not remove Bull job ${id} from queue: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.warn(
+        `Could not remove BullMQ job ${id} from queue: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
 
     job.status = JobStatus.CANCELLED;
@@ -287,11 +362,13 @@ export class BackgroundWorkerService implements OnModuleInit {
     job.cancelledAt = new Date();
     job.updatedAt = new Date();
     job.error = "Cancelled by operator (cooperative)";
-    this.logger.log(`Job ${id} (type=${job.type}) acknowledged cooperative cancellation`);
-    
+    this.logger.log(
+      `Job ${id} (type=${job.type}) acknowledged cooperative cancellation`,
+    );
+
     // Release concurrency slot
     this.concurrencyLimiter.release(id);
-    
+
     await this.runCleanup(job);
   }
 
@@ -302,7 +379,7 @@ export class BackgroundWorkerService implements OnModuleInit {
       await handler(job);
     } catch (err) {
       this.logger.error(
-        `Cleanup handler for job ${job.id} (type=${job.type}) threw: ${err instanceof Error ? err.message : String(err)}`
+        `Cleanup handler for job ${job.id} (type=${job.type}) threw: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
@@ -310,11 +387,19 @@ export class BackgroundWorkerService implements OnModuleInit {
   async getMetrics() {
     const jobs = Array.from(this.jobStore.values());
     const total = jobs.length;
-    const completed = jobs.filter((j) => j.status === JobStatus.COMPLETED).length;
+    const completed = jobs.filter(
+      (j) => j.status === JobStatus.COMPLETED,
+    ).length;
     const failed = jobs.filter((j) => j.status === JobStatus.FAILED).length;
-    const deadLettered = jobs.filter((j) => j.status === JobStatus.DEAD_LETTER).length;
-    const cancelled = jobs.filter((j) => j.status === JobStatus.CANCELLED).length;
-    const pending = jobs.filter((j) => j.status === JobStatus.PENDING || j.status === JobStatus.ACTIVE).length;
+    const deadLettered = jobs.filter(
+      (j) => j.status === JobStatus.DEAD_LETTER,
+    ).length;
+    const cancelled = jobs.filter(
+      (j) => j.status === JobStatus.CANCELLED,
+    ).length;
+    const pending = jobs.filter(
+      (j) => j.status === JobStatus.PENDING || j.status === JobStatus.ACTIVE,
+    ).length;
 
     // Include concurrency metrics
     const concurrencyMetrics = this.concurrencyLimiter.getMetrics();
@@ -327,18 +412,26 @@ export class BackgroundWorkerService implements OnModuleInit {
       cancelled,
       pending,
       successRate: total > 0 ? (completed / total) * 100 : 0,
-      byType: jobs.reduce<Record<string, number>>((acc, j) => { acc[j.type] = (acc[j.type] || 0) + 1; return acc; }, {}),
+      byType: jobs.reduce<Record<string, number>>((acc, j) => {
+        acc[j.type] = (acc[j.type] || 0) + 1;
+        return acc;
+      }, {}),
       concurrency: concurrencyMetrics,
     };
   }
 
-  private updateJobStatus(id: string, status: JobStatus, updates: Partial<WorkerJob> = {}) {
+  private updateJobStatus(
+    id: string,
+    status: JobStatus,
+    updates: Partial<WorkerJob> = {},
+  ) {
     const job = this.jobStore.get(id);
     if (!job) return;
     job.status = status;
     job.updatedAt = new Date();
     if (status === JobStatus.COMPLETED) job.completedAt = new Date();
-    if (status === JobStatus.FAILED || status === JobStatus.DEAD_LETTER) job.failedAt = new Date();
+    if (status === JobStatus.FAILED || status === JobStatus.DEAD_LETTER)
+      job.failedAt = new Date();
     if (status === JobStatus.CANCELLED) job.cancelledAt = new Date();
     Object.assign(job, updates);
   }

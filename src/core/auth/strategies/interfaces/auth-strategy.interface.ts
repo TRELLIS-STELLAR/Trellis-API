@@ -167,3 +167,30 @@ export interface ApiKeyCredentials {
   /** API secret */
   apiSecret: string;
 }
+
+/**
+ * Authenticated principal attached to Express requests by NestJS auth guards.
+ */
+export interface AuthenticatedRequestUser {
+  id?: string;
+  sub?: string;
+  address?: string;
+  email?: string;
+  role?: string;
+  roles?: string[];
+  jti?: string;
+  exp?: number;
+  impersonatorId?: string;
+}
+
+/**
+ * Typed HTTP request shape for controllers accepting `@Request() req`.
+ */
+export interface AuthenticatedHttpRequest {
+  user?: AuthenticatedRequestUser;
+  ip?: string;
+  headers?: {
+    "user-agent"?: string;
+    [key: string]: string | string[] | undefined;
+  };
+}

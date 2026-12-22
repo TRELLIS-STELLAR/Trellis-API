@@ -29,7 +29,7 @@ interface ApiKeyMetadata {
   userId: string;
   name: string;
   permissions: string[];
-  tier: RateLimitTier;
+  tier?: RateLimitTier;
   createdAt: Date;
   expiresAt?: Date;
   lastUsedAt?: Date;
@@ -127,8 +127,8 @@ export class ApiKeyStrategy implements AuthStrategy {
     // Generate JWT token with limited lifetime
     const payload: AuthPayload = {
       sub: user.id,
-      email: user.email,
-      username: user.username,
+      email: user.email ?? undefined,
+      username: user.username ?? undefined,
       role: user.role || "service",
       tier:
         keyMetadata.tier || resolveRateLimitTierFromRole(user.role, "api-key"),
@@ -151,8 +151,8 @@ export class ApiKeyStrategy implements AuthStrategy {
       token,
       user: {
         id: user.id,
-        email: user.email,
-        username: user.username,
+        email: user.email ?? undefined,
+        username: user.username ?? undefined,
         role: user.role || "service",
         tier:
           keyMetadata.tier ||
@@ -187,8 +187,8 @@ export class ApiKeyStrategy implements AuthStrategy {
           name: stored.name,
           permissions: stored.permissions,
           createdAt: stored.createdAt,
-          expiresAt: stored.expiresAt,
-          lastUsedAt: stored.lastUsedAt,
+          expiresAt: stored.expiresAt ?? undefined,
+          lastUsedAt: stored.lastUsedAt ?? undefined,
           tier: undefined,
         }
       : null;
@@ -204,12 +204,14 @@ export class ApiKeyStrategy implements AuthStrategy {
       const payload = this.jwtService.verify(token) as AuthPayload;
       if (payload.type !== "api-key") return null;
       if (payload.apiKeyId) {
+        if (!payload.sub) return null;
         const key = await this.persistedKeys.validateTokenKey(
           payload.apiKeyId,
           payload.sub,
         );
         payload.permissions = key.permissions;
       } else {
+        if (!payload.systemKeyHash) return null;
         const key = this.apiKeys.get(payload.systemKeyHash);
         if (!key || key.userId !== payload.sub) return null;
         payload.permissions = key.permissions;
