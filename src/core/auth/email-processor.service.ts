@@ -1,22 +1,37 @@
-import { Process, Processor, OnQueueFailed } from "@nestjs/bull";
+import { OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
 import { Logger } from "@nestjs/common";
-import { Job } from "bull";
+import { Job } from "bullmq";
 import { EmailService, EmailJobOptions } from "./email.service";
 
 @Processor("auth-email")
-export class AuthEmailProcessor {
+export class AuthEmailProcessor extends WorkerHost {
   private readonly logger = new Logger(AuthEmailProcessor.name);
 
-  constructor(private readonly emailService: EmailService) {}
+  constructor(private readonly emailService: EmailService) {
+    super();
+  }
 
-  @Process("send-email")
+  async process(job: Job<EmailJobOptions>) {
+    if (job.name !== "send-email") {
+      throw new Error(`Unsupported auth email job: ${job.name}`);
+    }
+    return this.handleSendEmail(job);
+  }
+
   async handleSendEmail(job: Job<EmailJobOptions>) {
     this.logger.log(`Processing email job ${job.id} to ${job.data.to}`);
     return this.emailService.executeSendMail(job.data);
   }
 
-  @OnQueueFailed()
-  handleFailedJob(job: Job<EmailJobOptions>, error: Error) {
+  @OnWorkerEvent("failed")
+  handleFailedJob(job: Job<EmailJobOptions> | undefined, error: Error) {
+    if (!job) {
+      this.logger.error(
+        `Auth email worker failed: ${error.message}`,
+        error.stack,
+      );
+      return;
+    }
     const attempts = job.attemptsMade;
     const maxAttempts = job.opts.attempts || 4;
 

@@ -124,7 +124,7 @@ All failures are **minor assertion mismatches** or **missing mock dependencies**
 - ✅ Manual rebalancing suggestions
 - ✅ Auto-rebalancing with configurable thresholds
 - ✅ Rebalancing event history
-- ✅ Background job processing (Bull queues)
+- ✅ Background job processing (BullMQ queues)
 
 #### Backtesting
 - ✅ Historical simulation engine

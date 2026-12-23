@@ -1,8 +1,8 @@
 import { Injectable, Logger, BadRequestException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
-import { InjectQueue } from "@nestjs/bull";
-import { Queue } from "bull";
+import { InjectQueue } from "@nestjs/bullmq";
+import { Queue } from "bullmq";
 import {
   RebalancingEvent,
   RebalanceTrigger,
@@ -249,7 +249,7 @@ export class RebalancingService {
   }
 
   /**
-   * Schedule rebalancing using Bull queue.
+   * Schedule rebalancing using BullMQ.
    */
   async scheduleRebalance(
     portfolioId: string,

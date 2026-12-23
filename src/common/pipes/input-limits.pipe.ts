@@ -1,13 +1,17 @@
 import {
-  PipeTransform,
-  Injectable,
   ArgumentMetadata,
   BadRequestException,
+  Injectable,
+  PipeTransform,
 } from "@nestjs/common";
 import {
-  validatePayloadLimits,
   InputLimitOptions,
+  validatePayloadLimits,
 } from "../validation/input-limits.validator";
+
+export type InputLimitOptionsResolver = (
+  metadata?: ArgumentMetadata,
+) => InputLimitOptions | undefined;
 
 /**
  * Global or route-scoped PipeTransform enforcing strict payload size,
@@ -17,10 +21,17 @@ import {
  */
 @Injectable()
 export class InputLimitsPipe implements PipeTransform {
-  constructor(private readonly defaultOptions?: InputLimitOptions) {}
+  private readonly resolveOptions?: InputLimitOptionsResolver;
+
+  constructor(
+    private readonly defaultOptions?: InputLimitOptions,
+    resolveOptions?: InputLimitOptionsResolver,
+  ) {
+    this.resolveOptions = resolveOptions;
+  }
 
   transform(value: unknown, metadata?: ArgumentMetadata): unknown {
-    // Only inspect body and custom payloads; skip param/query (handled by guard)
+    // Only inspect body and custom payloads; skip param/query (handled by guard).
     if (metadata?.type && metadata.type !== "body" && metadata.type !== "custom") {
       return value;
     }
@@ -29,16 +40,21 @@ export class InputLimitsPipe implements PipeTransform {
       return value;
     }
 
-    const result = validatePayloadLimits(value, this.defaultOptions);
+    const options = this.resolveOptions?.(metadata) ?? this.defaultOptions;
+    const result = validatePayloadLimits(value, options);
 
     if (!result.valid) {
-      const messages = result.violations.map((v) => `${v.fieldPath}: ${v.message}`);
+      const violations = result.violations ?? [];
+      const primary = violations[0];
+      const summary = violations.map((v) => `${v.fieldPath}: ${v.message}`);
+
       throw new BadRequestException({
         statusCode: 400,
         error: "Bad Request",
         message: "Input size or cardinality limit exceeded",
-        code: result.violations[0].code,
-        violations: result.violations,
+        code: primary?.code ?? "PAYLOAD_LIMIT_EXCEEDED",
+        violations,
+        summary,
         remediation:
           "Reduce batch cardinality, prune nested JSON depth, or chunk your request into smaller payloads.",
       });
@@ -47,4 +63,3 @@ export class InputLimitsPipe implements PipeTransform {
     return value;
   }
 }
-

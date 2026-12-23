@@ -12,15 +12,11 @@ import {
 describe("BackgroundWorkerService correlation and redaction", () => {
   let service: BackgroundWorkerService;
   let queue: any;
-  let listeners: Record<string, (...args: any[]) => void>;
 
   beforeEach(() => {
-    listeners = {};
     queue = {
       add: jest.fn().mockResolvedValue({ id: "bull-1" }),
-      on: jest.fn((event: string, handler: (...args: any[]) => void) => {
-        listeners[event] = handler;
-      }),
+      getJob: jest.fn().mockResolvedValue(undefined),
     };
     jest.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
@@ -66,7 +62,7 @@ describe("BackgroundWorkerService correlation and redaction", () => {
     const job = await runWithCorrelation("original-request", () =>
       service.enqueue({ type: "email.send", payload: {} }),
     );
-    listeners.failed({ id: job.id, attemptsMade: 3 }, new Error("SMTP down"));
+    service.handleJobFailed(job.id, "SMTP down", 3);
     expect((await service.getJob(job.id)).status).toBe(JobStatus.DEAD_LETTER);
 
     await runWithCorrelation("operator-request", () => service.retryJob(job.id));
@@ -78,9 +74,10 @@ describe("BackgroundWorkerService correlation and redaction", () => {
     const job = await service.enqueue({ type: "email.send", payload: {} });
     const jwt =
       "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXBhcnQ";
-    listeners.failed(
-      { id: job.id, attemptsMade: 1 },
-      new Error(`SMTP auth failed for smtp://mailer:hunter2@mail.example.com with ${jwt}`),
+    service.handleJobFailed(
+      job.id,
+      `SMTP auth failed for smtp://mailer:hunter2@mail.example.com with ${jwt}`,
+      1,
     );
     const stored = await service.getJob(job.id);
     expect(stored.status).toBe(JobStatus.FAILED);

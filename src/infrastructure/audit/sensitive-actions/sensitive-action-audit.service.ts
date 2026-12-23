@@ -1,12 +1,14 @@
-import { BadRequestException, Injectable, Logger, NotFoundException, Optional, ServiceUnavailableException } from "@nestjs/common";
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+  ServiceUnavailableException,
+} from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { createHash, createHmac, timingSafeEqual } from "crypto";
-import {
-  Between,
-  LessThanOrEqual,
-  MoreThanOrEqual,
-  Repository,
-} from "typeorm";
+import { Between, LessThanOrEqual, MoreThanOrEqual, Repository } from "typeorm";
 import {
   AuditActorType,
   SensitiveActionEvent,
@@ -36,6 +38,7 @@ import {
   buildPrivilegedReceipt,
   signPrivilegedReceipt,
   verifyPrivilegedReceipt,
+  verifyPrivilegedReceiptAgainstEvent,
 } from "./privileged-action-receipt";
 import { ExportSigningService } from "../algorithms/export-signing.service";
 
@@ -135,7 +138,7 @@ export class SensitiveActionAuditService {
 
   /** Records one event. Called by domain services at the moment of the action. */
   async recordSensitiveAction(
-    input: RecordSensitiveActionInput
+    input: RecordSensitiveActionInput,
   ): Promise<SensitiveActionEvent> {
     const definition = isSensitiveAction(input.action)
       ? describeSensitiveAction(input.action)
@@ -143,19 +146,19 @@ export class SensitiveActionAuditService {
 
     if (!definition) {
       throw new BadRequestException(
-        `Unknown sensitive action: ${String(input.action)}`
+        `Unknown sensitive action: ${String(input.action)}`,
       );
     }
     if (!input.actorId) {
       throw new BadRequestException(
-        `A sensitive action requires an actorId (${input.action})`
+        `A sensitive action requires an actorId (${input.action})`,
       );
     }
 
     const reason = input.reason?.trim() || null;
     if (definition.reasonRequired && !reason) {
       throw new BadRequestException(
-        `A reason is required to record ${input.action}`
+        `A reason is required to record ${input.action}`,
       );
     }
 
@@ -179,7 +182,8 @@ export class SensitiveActionAuditService {
     }
     if (
       head &&
-      (latest?.sequence !== head.sequence || latest?.eventHash !== head.eventHash)
+      (latest?.sequence !== head.sequence ||
+        latest?.eventHash !== head.eventHash)
     ) {
       throw new BadRequestException(
         "Sensitive action history does not match its recorded chain head; refusing to append.",
@@ -227,7 +231,7 @@ export class SensitiveActionAuditService {
 
     this.logger.log(
       `audit:${saved.action} actor=${saved.actorId}(${saved.actorType}) ` +
-        `resource=${saved.resourceType ?? "-"}/${saved.resourceId ?? "-"} seq=${saved.sequence}`
+        `resource=${saved.resourceType ?? "-"}/${saved.resourceId ?? "-"} seq=${saved.sequence}`,
     );
 
     return saved;
@@ -257,7 +261,7 @@ export class SensitiveActionAuditService {
   async historyFor(
     resourceType: string,
     resourceId: string,
-    limit = 100
+    limit = 100,
   ): Promise<SensitiveActionEvent[]> {
     return this.repo.find({
       where: { resourceType, resourceId },
@@ -271,12 +275,15 @@ export class SensitiveActionAuditService {
    * time, so a reviewer can tell whether the exported slice was intact.
    */
   async exportForReview(
-    dto: ExportSensitiveActionsDto
+    dto: ExportSensitiveActionsDto,
   ): Promise<SensitiveActionExport> {
     const events = await this.repo.find({
       where: this.buildWhere(dto),
       order: { sequence: "ASC" },
-      take: Math.min(dto.limit ?? SENSITIVE_ACTION_EXPORT_LIMIT, SENSITIVE_ACTION_EXPORT_LIMIT),
+      take: Math.min(
+        dto.limit ?? SENSITIVE_ACTION_EXPORT_LIMIT,
+        SENSITIVE_ACTION_EXPORT_LIMIT,
+      ),
     });
     const chain = await this.verifyChain();
 
@@ -448,19 +455,34 @@ export class SensitiveActionAuditService {
   }
 
   /**
+   * Fails fast when receipt signing is not configured. Admin mutation paths
+   * call this before applying a change so they never persist an unreceipted
+   * change.
+   */
+  assertReceiptSigningConfigured(signer?: PrivilegedReceiptSigner): void {
+    this.resolveSigner(signer);
+  }
+
+  /**
    * Issues a signed, verifiable audit receipt for an executed privileged action event.
    */
   async issueReceipt(
     eventId: string,
     signer?: PrivilegedReceiptSigner,
-  ): Promise<{ receipt: PrivilegedActionReceipt; integrity: PrivilegedReceiptIntegrity }> {
+    issuedAt?: Date,
+  ): Promise<{
+    receipt: PrivilegedActionReceipt;
+    integrity: PrivilegedReceiptIntegrity;
+  }> {
     const event = await this.repo.findOne({ where: { id: eventId } });
     if (!event) {
-      throw new NotFoundException(`Sensitive action event '${eventId}' not found`);
+      throw new NotFoundException(
+        `Sensitive action event '${eventId}' not found`,
+      );
     }
 
-    const effectiveSigner = signer ?? this.resolveSigner();
-    const receipt = buildPrivilegedReceipt(event);
+    const effectiveSigner = this.resolveSigner(signer);
+    const receipt = buildPrivilegedReceipt(event, issuedAt);
     const integrity = signPrivilegedReceipt(receipt, effectiveSigner);
 
     return { receipt, integrity };
@@ -474,26 +496,76 @@ export class SensitiveActionAuditService {
     integrity: PrivilegedReceiptIntegrity,
     signer?: PrivilegedReceiptSigner,
   ): Promise<PrivilegedReceiptVerification> {
-    const effectiveSigner = signer ?? this.resolveSigner();
+    const effectiveSigner = this.resolveSigner(signer);
     return verifyPrivilegedReceipt(receipt, integrity, effectiveSigner);
   }
 
-  private resolveSigner(): PrivilegedReceiptSigner {
+  /**
+   * Verifies a receipt against the stored audit event, including the event
+   * hash chain recomputation, so a receipt cannot be replayed for another
+   * event or issued against tampered evidence.
+   */
+  async verifyReceiptAgainstStoredEvent(
+    eventId: string,
+    receipt: PrivilegedActionReceipt,
+    integrity: PrivilegedReceiptIntegrity,
+    signer?: PrivilegedReceiptSigner,
+  ): Promise<PrivilegedReceiptVerification> {
+    const event = await this.repo.findOne({ where: { id: eventId } });
+    if (!event) {
+      throw new NotFoundException(
+        `Sensitive action event '${eventId}' not found`,
+      );
+    }
+
+    const effectiveSigner = this.resolveSigner(signer);
+    const verification = verifyPrivilegedReceiptAgainstEvent(
+      receipt,
+      event,
+      integrity,
+      effectiveSigner,
+    );
+    if (this.computeHash(event) !== event.eventHash) {
+      verification.errors.push(
+        "Stored event hash does not match the event payload",
+      );
+      verification.valid = false;
+    }
+    return verification;
+  }
+
+  private resolveSigner(
+    signer?: PrivilegedReceiptSigner,
+  ): PrivilegedReceiptSigner {
+    if (signer) {
+      if (
+        typeof signer.sign !== "function" ||
+        typeof signer.verify !== "function"
+      ) {
+        throw new ServiceUnavailableException(
+          "Audit receipt signer is malformed",
+        );
+      }
+      return signer;
+    }
     if (this.signingService) {
       return this.signingService;
     }
     const key =
-      process.env.AUDIT_EXPORT_SIGNING_KEY ||
-      process.env.AUDIT_SIGNING_KEY;
+      process.env.AUDIT_EXPORT_SIGNING_KEY || process.env.AUDIT_SIGNING_KEY;
     if (!key) {
-      throw new ServiceUnavailableException("Audit receipt signing is not configured");
+      throw new ServiceUnavailableException(
+        "Audit receipt signing is not configured",
+      );
     }
     return {
       sign: (payload: string): string => {
         return createHmac("sha256", key).update(payload).digest("hex");
       },
       verify: (payload: string, signature: string): boolean => {
-        const expected = createHmac("sha256", key).update(payload).digest("hex");
+        const expected = createHmac("sha256", key)
+          .update(payload)
+          .digest("hex");
         try {
           return timingSafeEqual(
             Buffer.from(expected, "hex"),

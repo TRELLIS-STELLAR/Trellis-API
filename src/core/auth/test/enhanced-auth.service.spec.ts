@@ -13,12 +13,6 @@ import { KycStatus } from "../../user/entities/user.entity";
 import * as bcrypt from "bcrypt";
 
 jest.mock("bcrypt");
-jest.mock("speakeasy", () => ({
-  generateSecret: jest.fn().mockReturnValue({
-    base32: "SECRET",
-    otpauth_url: "otpauth://totp/test",
-  }),
-}));
 jest.mock("qrcode", () => ({
   toDataURL: jest.fn().mockResolvedValue("qr-code-url"),
 }));

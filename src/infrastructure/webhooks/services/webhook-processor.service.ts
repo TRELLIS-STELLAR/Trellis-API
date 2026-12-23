@@ -1,6 +1,6 @@
-import { Process, Processor } from "@nestjs/bull";
+import { Processor, WorkerHost } from "@nestjs/bullmq";
 import { Logger } from "@nestjs/common";
-import { Job } from "bull";
+import { Job } from "bullmq";
 import { WebhookDeliveryService } from "./webhook-delivery.service";
 import { runJobWithCorrelation } from "../../../common/correlation/correlation-context";
 import { sanitizeErrorMessage } from "../../../logging/sanitize.util";
@@ -13,19 +13,30 @@ export interface WebhookDeliveryJobData {
 }
 
 @Processor("webhook-delivery")
-export class WebhookProcessor {
+export class WebhookProcessor extends WorkerHost {
   private readonly logger = new Logger(WebhookProcessor.name);
 
-  constructor(private readonly deliveryService: WebhookDeliveryService) {}
+  constructor(private readonly deliveryService: WebhookDeliveryService) {
+    super();
+  }
 
-  @Process("deliver")
+  async process(job: Job<WebhookDeliveryJobData>) {
+    if (job.name !== "deliver") {
+      throw new Error(`Unsupported webhook job: ${job.name}`);
+    }
+    return this.handleDelivery(job);
+  }
+
   async handleDelivery(job: Job<WebhookDeliveryJobData>) {
     return runJobWithCorrelation(job.data, (correlationId) =>
       this.deliver(job, correlationId),
     );
   }
 
-  private async deliver(job: Job<WebhookDeliveryJobData>, correlationId: string) {
+  private async deliver(
+    job: Job<WebhookDeliveryJobData>,
+    correlationId: string,
+  ) {
     const { deliveryId } = job.data;
     this.logger.log(
       `Processing webhook delivery job ${job.id} for delivery ${deliveryId} [correlationId=${correlationId}]`,

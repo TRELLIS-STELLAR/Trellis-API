@@ -149,7 +149,31 @@ export class NotificationService {
       metadata: dto.metadata,
     });
 
-    const saved = await this.notificationRepo.save(notification);
+    let saved: Notification;
+    try {
+      saved = await this.notificationRepo.save(notification);
+    } catch (error) {
+      // Two concurrent sends with the same deduplication key can both pass the
+      // read above. The partial unique index lets only one insert succeed; the
+      // loser resolves the winning notification and returns its receipt so the
+      // caller still sees exactly one notification for that key.
+      if (
+        dto.deduplicationKey &&
+        typeof this.deduplicationService.isUniqueViolation === "function" &&
+        this.deduplicationService.isUniqueViolation(error)
+      ) {
+        const duplicateResult = await this.deduplicationService.findDuplicate(
+          dto.userId,
+          dto.deduplicationKey,
+        );
+        if (duplicateResult) {
+          const { duplicate, receipt } = duplicateResult;
+          (duplicate as any).receipt = receipt;
+          return duplicate;
+        }
+      }
+      throw error;
+    }
 
     // Link aggregation
     if (dto.aggregationKey) {

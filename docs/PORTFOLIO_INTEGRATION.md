@@ -67,7 +67,7 @@ The Portfolio Optimization System is built on a modular NestJS architecture with
 ┌─────────────────────────────────────────────────────────────┐
 │           Supporting Systems                                │
 │  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐     │
-│  │ Bull Queues  │  │  Redis Cache │  │  JWT Auth   │     │
+│  │ BullMQ Queues│  │  Redis Cache │  │  JWT Auth   │     │
 │  │ - Background │  │  - Results   │  │  - Security │     │
 │  │   processing │  │  - Metrics   │  │  - Sessions │     │
 │  └──────────────┘  └──────────────┘  └──────────────┘     │
@@ -211,7 +211,7 @@ The Portfolio Optimization System is built on a modular NestJS architecture with
 
 ```
 ┌────────────────────────────────────────────────────────────────┐
-│ 1. Daily Scheduled Job (Bull Queue)                            │
+│ 1. Daily Scheduled Job (BullMQ Queue)                           │
 │    portfolio-performance-metrics job runs daily at 4 AM        │
 └────────────────┬───────────────────────────────────────────────┘
                  │
@@ -428,14 +428,16 @@ async runBacktest(backtestId: string) {
 }
 ```
 
-## Bull Queue Integration
+## BullMQ Queue Integration
 
 ### Portfolio Optimization Queue
 ```typescript
+import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { Job } from 'bullmq';
+
 @Processor('portfolio-optimization')
-export class PortfolioOptimizationQueue {
-  @Process()
-  async handleOptimization(job: Job) {
+export class PortfolioOptimizationQueue extends WorkerHost {
+  async process(job: Job) {
     const { portfolioId, method } = job.data;
     await this.portfolioService.runOptimization(portfolioId, method);
   }
@@ -449,9 +451,8 @@ export class PortfolioOptimizationQueue {
 ### Rebalancing Trigger Queue
 ```typescript
 @Processor('portfolio-rebalancing')
-export class RebalancingTriggerQueue {
-  @Process()
-  async handleRebalancingTrigger(job: Job) {
+export class RebalancingTriggerQueue extends WorkerHost {
+  async process(job: Job) {
     const portfolios = await this.portfolioService.getPortfoliosDueForRebalancing();
     for (const portfolio of portfolios) {
       await this.rebalancingService.calculateAndRequestApproval(portfolio.id);
@@ -467,9 +468,8 @@ export class RebalancingTriggerQueue {
 ### Performance Metrics Queue
 ```typescript
 @Processor('portfolio-performance-metrics')
-export class PerformanceMetricsQueue {
-  @Process()
-  async handlePerformanceCalculation(job: Job) {
+export class PerformanceMetricsQueue extends WorkerHost {
+  async process(job: Job) {
     const portfolios = await this.portfolioService.getAllPortfolios();
     for (const portfolio of portfolios) {
       await this.analyticsService.calculateDailyMetrics(portfolio.id);
@@ -485,9 +485,8 @@ export class PerformanceMetricsQueue {
 ### ML Model Training Queue
 ```typescript
 @Processor('portfolio-ml-predictions')
-export class MLPredictionQueue {
-  @Process()
-  async handleMLTraining(job: Job) {
+export class MLPredictionQueue extends WorkerHost {
+  async process(job: Job) {
     const assets = await this.assetService.getAllAssets();
     for (const asset of assets) {
       await this.mlService.trainModels(asset.ticker);
@@ -503,9 +502,8 @@ export class MLPredictionQueue {
 ### Backtesting Queue
 ```typescript
 @Processor('portfolio-backtesting')
-export class BacktestingQueue {
-  @Process()
-  async handleBacktest(job: Job) {
+export class BacktestingQueue extends WorkerHost {
+  async process(job: Job) {
     const { backtestId } = job.data;
     await this.backtestingService.runBacktest(backtestId);
   }
@@ -598,17 +596,17 @@ if (metrics.length < expectedDays) {
 - Single Node.js process
 - SQLite or PostgreSQL (local)
 - In-memory Redis
-- All Bull queues running in process
+- All BullMQ queues running in process
 
 ### Production Environment
 - NestJS API: Horizontally scalable (2-4 instances)
 - PostgreSQL: Production instance with replication
 - Redis: Cluster or managed service (AWS ElastiCache)
-- Bull Processors: Separate worker instances (2-4)
+- BullMQ Processors: Separate worker instances (2-4)
 
 ### Scaling Considerations
 1. **API Instances**: Each can handle ~500 requests/sec
-2. **Bull Workers**: Each can process 1-2 optimization jobs/min
+2. **BullMQ Workers**: Each can process 1-2 optimization jobs/min
 3. **Database**: Index strategy critical for performance
 4. **Caching**: Redis memory must accommodate concurrent requests
 5. **ML Training**: CPU-intensive, may need dedicated worker nodes
@@ -649,7 +647,7 @@ The Portfolio Optimization System is designed as a modular, scalable architectur
 2. **Algorithms** perform mathematical optimization and prediction
 3. **Repositories** handle data persistence via TypeORM
 4. **Controllers** expose REST APIs with proper validation
-5. **Bull Queues** process background jobs asynchronously
+5. **BullMQ Queues** process background jobs asynchronously
 6. **Redis Cache** accelerates frequent queries
 7. **PostgreSQL Database** provides reliable data storage
 

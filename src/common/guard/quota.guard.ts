@@ -53,9 +53,29 @@ export class QuotaGuard implements CanActivate {
   private lastCleanupAt = Date.now();
   private redisClient: RedisClientType | null = null;
   private redisReady: Promise<RedisClientType | null> | null = null;
+  private fallbackWarned = false;
 
   constructor(private readonly reflector: Reflector) {
-    void this.getRedisClient();
+    void this.getRedisClient().then((client) => {
+      if (!client) {
+        this.warnMemoryFallback("rate windows");
+      }
+    });
+  }
+
+  private isProduction(): boolean {
+    return (process.env.NODE_ENV ?? "").toLowerCase() === "production";
+  }
+
+  private warnMemoryFallback(component: string): void {
+    if (!this.isProduction() || this.fallbackWarned) {
+      return;
+    }
+    this.fallbackWarned = true;
+    this.logger.warn(
+      `QuotaGuard is falling back to in-memory ${component} in production; ` +
+        "state will not be shared across replicas. Configure REDIS_URL.",
+    );
   }
 
   private async getRedisClient(): Promise<RedisClientType | null> {
@@ -103,7 +123,7 @@ export class QuotaGuard implements CanActivate {
     const key = `${tracker}:${scope}:${policy.tier}`;
     const apiKey = this.getApiKey(request);
 
-    const decision = this.consume(key, policy.limit, policy.windowMs);
+    const decision = await this.consume(key, policy.limit, policy.windowMs);
     this.applyHeaders(response, policy, decision.remaining, decision.resetAt);
 
     if (!decision.allowed) {
@@ -342,7 +362,57 @@ export class QuotaGuard implements CanActivate {
     return request.route?.path || request.originalUrl || request.url || "route";
   }
 
-  private consume(
+  private async consume(
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; remaining: number; resetAt: number }> {
+    const redis = await this.getRedisClient();
+    if (redis) {
+      return this.consumeRedis(redis, key, limit, windowMs);
+    }
+
+    this.warnMemoryFallback("rate windows");
+    return this.consumeMemory(key, limit, windowMs);
+  }
+
+  private async consumeRedis(
+    redis: RedisClientType,
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; remaining: number; resetAt: number }> {
+    const redisKey = `ratelimit:${key}`;
+    const now = Date.now();
+
+    try {
+      const count = await redis.incr(redisKey);
+      if (count === 1) {
+        await redis.pExpire(redisKey, windowMs);
+      }
+
+      let ttl = await redis.pTTL(redisKey);
+      if (ttl < 0) {
+        await redis.pExpire(redisKey, windowMs);
+        ttl = windowMs;
+      }
+
+      const remaining = Math.max(0, limit - count);
+      return {
+        allowed: count <= limit,
+        remaining,
+        resetAt: now + ttl,
+      };
+    } catch (err) {
+      this.logger.error(
+        `Redis rate limit operation failed, falling back to memory: ${String(err)}`,
+      );
+      this.warnMemoryFallback("rate windows");
+      return this.consumeMemory(key, limit, windowMs);
+    }
+  }
+
+  private consumeMemory(
     key: string,
     limit: number,
     windowMs: number,

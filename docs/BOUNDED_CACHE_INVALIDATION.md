@@ -51,3 +51,38 @@ High-frequency API reads (such as Stellar asset metadata, oracle rates, and exch
 
 - **Preservation of Existing Cache Layer**: Fully compatible with existing Redis and in-memory caches.
 - **Zero Breaking Changes**: Opt-in features for endpoints requiring strict bounded guarantees.
+
+---
+
+## Bounded Cache Invalidation Coordinator (#622)
+
+For distributed and tenant-scoped backing stores (including `CacheService` via `createCacheServiceStoreAdapter`), `BoundedCacheInvalidationCoordinator` (`src/common/cache/bounded-cache-invalidation.coordinator.ts`) enforces hard operational bounds around every invalidation workflow.
+
+### Bounds and Capacity Controls
+
+| Control | Default | Behavior When Exceeded |
+| --- | --- | --- |
+| `maxTrackedKeys` | `10,000` | Evicts least-recently-used key from local tag/prefix index |
+| `maxBatchSize` | `100` | Chunks backing-store deletions into bounded batches |
+| `maxKeysPerInvalidation` | `1,000` | Fails fast with `400 BadRequestException` before deleting any key (overrides may only tighten, never raise) |
+| `maxRulesPerRequest` | `20` | Rejects oversized selector lists with `400 BadRequestException` |
+| `maxPendingJobs` | `64` | Rejects excess queued jobs with `503 ServiceUnavailableException` |
+
+### Authorization & Tenant Isolation
+
+- **`ADMIN` / `MAINTAINER`**: Authorized for explicit key, prefix, and tag invalidations and rollbacks across namespaces (global `*` / `**` wildcards remain forbidden).
+- **`TENANT_ADMIN` / `SERVICE`**: Restricted strictly to keys, prefixes, and tags inside `tenant:<tenantId>:` or explicitly granted `allowedNamespaces`. Cross-tenant invalidation or rollback throws `403 ForbiddenException`.
+- **Unauthenticated / `USER`**: Rejected with `403 ForbiddenException`.
+
+### Retry, Rollback, and Degraded Recovery
+
+- **Transient Backing-Store Retries**: Retries transient errors (`ECONNRESET`, `ETIMEDOUT`, `CLUSTERDOWN`, `TRYAGAIN`, or timeout/connection failures) up to `maxRetries` using capped exponential backoff (`min(maxBackoffMs, baseBackoffMs * 2^(attempt - 1))`). Non-retryable errors fail fast.
+- **Automatic Mid-Batch Rollback**: When a backing store supports `readValues` and `restoreBatch`, a snapshot is captured before deletion. If a later batch fails after exhausting retries, previously deleted batches are automatically restored and a `BoundedInvalidationError` carrying the `InvalidationAuditReceipt` is thrown.
+- **Degraded Rollback Handling**: If rollback restoration itself encounters an error, the coordinator logs a warning and populates `receipt.degradedRollbackError` without masking the root invalidation failure.
+- **Operator Rollback**: `rollbackReceipt(receipt, principal)` restores entries in bounded chunks and re-populates the bounded key/tag index.
+
+### Verification
+
+```bash
+npm test -- --runInBand src/common/cache/bounded-cache-invalidation.coordinator.spec.ts src/common/cache/bounded-cache-invalidation.spec.ts
+```

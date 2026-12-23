@@ -101,6 +101,23 @@ export class SessionRevocationService {
     }
   }
 
+  /** List active sessions for a user (used by security-event invalidation). */
+  listUserSessions(userId: string): Session[] {
+    return [...this.sessions.values()].filter((s) => s.userId === userId);
+  }
+
+  /**
+   * Revoke one session by id. Idempotent: returns false when the session is
+   * already gone (revoked or expired), true when it was active and revoked.
+   */
+  revokeSession(sessionId: string, reason = 'security event'): boolean {
+    const session = this.sessions.get(sessionId);
+    if (!session) return false;
+    this.revokeToken(session.token, reason);
+    this.sessions.delete(sessionId);
+    return true;
+  }
+
   /** Revoke all sessions for a user (e.g. on password change). */
   revokeAllForUser(userId: string, reason = 'user-triggered revocation'): number {
     let count = 0;
