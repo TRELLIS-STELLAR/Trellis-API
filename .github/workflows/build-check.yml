@@ -197,7 +197,7 @@ jobs:
         run: npm run openapi:export
 
       - name: Set up Java (required by OpenAPI Generator CLI)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
