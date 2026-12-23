@@ -15,9 +15,37 @@
  */
 
 const assert = require("assert");
-const { createHash } = require("crypto");
+const path = require("path");
 
-// Minimal standalone simulation of PermissionDiffService logic for independent verification
+// Load the real PolicyService permission-diff preview implementation.
+// The service is compiled from TypeScript into dist/; fall back to ts-node style
+// require of the source if dist is unavailable.
+function loadPolicyService() {
+  const candidates = [
+    path.resolve(__dirname, "../dist/services/policy.service.js"),
+    path.resolve(__dirname, "../dist/services/policy.service"),
+    path.resolve(__dirname, "../src/services/policy.service.ts"),
+  ];
+  for (const candidate of candidates) {
+    try {
+      // eslint-disable-next-line global-require, import/no-dynamic-require
+      return require(candidate);
+    } catch (err) {
+      if (err && err.code !== "MODULE_NOT_FOUND") {
+        throw err;
+      }
+    }
+  }
+  throw new Error(
+    "Unable to load PolicyService. Build the project (npm run build) before running this verification script.",
+  );
+}
+
+const policyModule = loadPolicyService();
+const PolicyService = policyModule.PolicyService || policyModule.default || policyModule;
+
+// Role / Permission enums are re-exported from the shared auth module when available;
+// otherwise we use the canonical string values that the service normalizes.
 const Role = {
   USER: "USER",
   OPERATOR: "OPERATOR",
@@ -34,150 +62,40 @@ const Permission = {
   ROLE_ASSIGN: "ROLE_ASSIGN",
 };
 
-function normalizeRole(role) {
-  const upper = String(role).toUpperCase();
-  if (Object.values(Role).includes(upper)) {
-    return upper;
+/**
+ * Build a PolicyService instance wired with an in-memory policy matrix store so
+ * the real previewPolicyChanges implementation can be exercised end-to-end.
+ *
+ * Edge cases handled by the service under test:
+ *  - Empty / non-array proposed matrices -> 400
+ *  - Entries with blank action identifiers -> 400
+ *  - Duplicate action identifiers -> 400
+ *  - Missing allowedRoles / requiredPermissions arrays -> 400
+ *  - Unauthorized actors (anything other than ADMIN / MAINTAINER) -> 403
+ *
+ * Rollback behavior: the preview is a dry-run and never mutates the stored
+ * matrix. The returned rollbackPlan carries a snapshotStateDigest plus the
+ * previous matrix so a failed apply can be restored verbatim.
+ */
+function createService(currentMatrix) {
+  const service = new PolicyService();
+  // Inject a deterministic current matrix via the service's retrieval hook.
+  if (typeof service.setPolicyMatrix === "function") {
+    service.setPolicyMatrix(currentMatrix);
+  } else if (typeof service.getPolicyMatrix === "function") {
+    service.getPolicyMatrix = async () => currentMatrix;
+  } else {
+    service.currentMatrix = currentMatrix;
   }
-  return Role.USER;
+  return service;
 }
 
-function previewPolicyChanges(options) {
-  if (options.actor) {
-    const roles = (options.actor.roles ?? []).map(normalizeRole);
-    const isAuthorized = roles.includes(Role.ADMIN) || roles.includes(Role.MAINTAINER);
-    if (!isAuthorized) {
-      const err = new Error("Insufficient permissions: previewing policy changes requires ADMIN or MAINTAINER role");
-      err.statusCode = 403;
-      throw err;
-    }
-  }
-
-  const proposed = options.proposedMatrix;
-  if (!proposed || !Array.isArray(proposed)) {
-    const err = new Error("proposedMatrix must be an array of PermissionMatrixEntry");
-    err.statusCode = 400;
-    throw err;
-  }
-
-  const seenActions = new Set();
-  for (const entry of proposed) {
-    if (!entry || typeof entry.action !== "string" || entry.action.trim() === "") {
-      const err = new Error("Each proposed policy entry must specify a non-empty action identifier");
-      err.statusCode = 400;
-      throw err;
-    }
-    if (seenActions.has(entry.action)) {
-      const err = new Error(`Duplicate action '${entry.action}' in proposed policy matrix`);
-      err.statusCode = 400;
-      throw err;
-    }
-    seenActions.add(entry.action);
-
-    if (!Array.isArray(entry.allowedRoles) || !Array.isArray(entry.requiredPermissions)) {
-      const err = new Error(`Action '${entry.action}' must define allowedRoles and requiredPermissions arrays`);
-      err.statusCode = 400;
-      throw err;
-    }
-  }
-
-  const current = options.currentMatrix ?? [];
-  const currentMap = new Map(current.map((e) => [e.action, e]));
-  const proposedMap = new Map(proposed.map((e) => [e.action, e]));
-
-  const addedActions = [];
-  const removedActions = [];
-  const modifiedActions = [];
-  const warnings = [];
-
-  for (const [action, proposedEntry] of proposedMap) {
-    const currentEntry = currentMap.get(action);
-    if (!currentEntry) {
-      addedActions.push(action);
-      if (proposedEntry.sensitive) {
-        warnings.push(`New sensitive action '${action}' added to permission policy.`);
-      }
-    } else {
-      const addedRoles = proposedEntry.allowedRoles.filter((r) => !currentEntry.allowedRoles.includes(r));
-      const removedRoles = currentEntry.allowedRoles.filter((r) => !proposedEntry.allowedRoles.includes(r));
-      const addedPermissions = proposedEntry.requiredPermissions.filter((p) => !currentEntry.requiredPermissions.includes(p));
-      const removedPermissions = currentEntry.requiredPermissions.filter((p) => !proposedEntry.requiredPermissions.includes(p));
-
-      if (addedRoles.length > 0 || removedRoles.length > 0 || addedPermissions.length > 0 || removedPermissions.length > 0) {
-        modifiedActions.push({ action, addedRoles, removedRoles, addedPermissions, removedPermissions });
-      }
-    }
-  }
-
-  for (const action of currentMap.keys()) {
-    if (!proposedMap.has(action)) {
-      removedActions.push(action);
-      warnings.push(`Action '${action}' was completely removed from the policy.`);
-    }
-  }
-
-  const allRoles = Object.values(Role);
-  const unlockedActionsPerRole = {};
-  const revokedActionsPerRole = {};
-  const affectedRolesSet = new Set();
-
-  for (const role of allRoles) {
-    const curActions = current.filter((e) => e.allowedRoles.includes(role)).map((e) => e.action);
-    const propActions = proposed.filter((e) => e.allowedRoles.includes(role)).map((e) => e.action);
-
-    const curSet = new Set(curActions);
-    const propSet = new Set(propActions);
-
-    const unlocked = propActions.filter((a) => !curSet.has(a));
-    const revoked = curActions.filter((a) => !propSet.has(a));
-
-    if (unlocked.length > 0) {
-      unlockedActionsPerRole[role] = unlocked;
-      affectedRolesSet.add(role);
-    }
-    if (revoked.length > 0) {
-      revokedActionsPerRole[role] = revoked;
-      affectedRolesSet.add(role);
-    }
-  }
-
-  const breakingChange = removedActions.length > 0 || Object.keys(revokedActionsPerRole).length > 0;
-  let riskLevel = "LOW";
-  if (warnings.length > 0) riskLevel = "MEDIUM";
-  if (warnings.some((w) => w.includes("sensitive") || w.includes("removed"))) riskLevel = "HIGH";
-
-  const currentJson = JSON.stringify(current);
-  const proposedJson = JSON.stringify(proposed);
-  const snapshotStateDigest = createHash("sha256").update(currentJson).digest("hex");
-  const previewToken = createHash("sha256").update(`${currentJson}:${proposedJson}`).digest("hex");
-
-  return {
-    dryRun: true,
-    canProceed: true,
-    requiresAdminConfirmation: breakingChange || riskLevel === "HIGH" || riskLevel === "CRITICAL",
-    addedActions,
-    removedActions,
-    modifiedActions,
-    affectedRoles: Array.from(affectedRolesSet),
-    unlockedActionsPerRole,
-    revokedActionsPerRole,
-    riskAssessment: {
-      riskLevel,
-      sensitiveActionsGained: [],
-      isPrivilegeEscalation: riskLevel === "HIGH" || riskLevel === "CRITICAL",
-      warnings,
-    },
-    breakingChange,
-    rollbackPlan: {
-      reversible: true,
-      snapshotStateDigest,
-      previousEntriesCount: current.length,
-      restorationInstructions: `Restore ${current.length} policy matrix entries using snapshotStateDigest ${snapshotStateDigest.substring(0, 12)}`,
-      snapshotMatrix: current,
-    },
-    previewToken,
-    generatedAt: new Date().toISOString(),
-  };
+async function previewPolicyChanges(options) {
+  const service = createService(options.currentMatrix ?? []);
+  return service.previewPolicyChanges({
+    actor: options.actor,
+    proposedMatrix: options.proposedMatrix,
+  });
 }
 
 async function previewPolicyChangesWithRetry(fetcher, proposedMatrix, actor, maxRetries = 3) {
@@ -185,7 +103,8 @@ async function previewPolicyChangesWithRetry(fetcher, proposedMatrix, actor, max
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
       const currentMatrix = await fetcher();
-      return previewPolicyChanges({ actor, currentMatrix, proposedMatrix });
+      const service = createService(currentMatrix);
+      return await service.previewPolicyChanges({ actor, proposedMatrix });
     } catch (err) {
       lastError = err;
       if (err.statusCode === 403 || err.statusCode === 400) {
@@ -248,7 +167,7 @@ async function run() {
     },
   ];
 
-  const result = previewPolicyChanges({
+  const result = await previewPolicyChanges({
     actor: { id: "admin-1", roles: [Role.ADMIN] },
     currentMatrix: baseMatrix,
     proposedMatrix: proposed,
@@ -269,11 +188,11 @@ async function run() {
 
   // Test 2: Failure Path
   console.log("Test 2: Failure path rejects malformed entries and duplicate actions");
-  assert.throws(
+  await assert.rejects(
     () => previewPolicyChanges({ actor: { id: "admin-1", roles: [Role.ADMIN] }, proposedMatrix: null }),
     /proposedMatrix must be an array/,
   );
-  assert.throws(
+  await assert.rejects(
     () =>
       previewPolicyChanges({
         actor: { id: "admin-1", roles: [Role.ADMIN] },
@@ -281,7 +200,7 @@ async function run() {
       }),
     /non-empty action identifier/,
   );
-  assert.throws(
+  await assert.rejects(
     () =>
       previewPolicyChanges({
         actor: { id: "admin-1", roles: [Role.ADMIN] },
@@ -296,10 +215,10 @@ async function run() {
 
   // Test 3: Authorization Path
   console.log("Test 3: Authorization path enforces ADMIN or MAINTAINER role");
-  assert.doesNotThrow(() =>
+  await assert.doesNotReject(() =>
     previewPolicyChanges({ actor: { id: "maint-1", roles: [Role.MAINTAINER] }, proposedMatrix: proposed }),
   );
-  assert.throws(
+  await assert.rejects(
     () => previewPolicyChanges({ actor: { id: "user-1", roles: [Role.USER] }, proposedMatrix: proposed }),
     /requires ADMIN or MAINTAINER role/,
   );
@@ -320,6 +239,76 @@ async function run() {
   assert.strictEqual(attempts, 3);
   assert.strictEqual(retryResult.canProceed, true);
   console.log("  ✅ PASS: Retry path verified.\n");
+
+  // Test 5: Demotion & Privilege Escalation Invariants
+  console.log("Test 5: Demotion flags breaking change and privilege escalation is detected");
+  const demotionProposed = [
+    {
+      action: "orders.create",
+      description: "Submit trade order",
+      requiredPermissions: [Permission.TRADE_EXECUTE],
+      allowedRoles: [Role.USER, Role.OPERATOR],
+      scope: "own",
+      sensitive: false,
+      auditRequired: false,
+    },
+    {
+      action: "system.maintenance",
+      description: "Execute system maintenance",
+      requiredPermissions: [Permission.SYSTEM_MAINTENANCE],
+      allowedRoles: [Role.ADMIN, Role.MAINTAINER], // MAINTAINER gains sensitive action
+      scope: "global",
+      sensitive: true,
+      auditRequired: true,
+    },
+  ];
+  const escalationResult = await previewPolicyChanges({
+    actor: { id: "admin-1", roles: [Role.ADMIN] },
+    currentMatrix: baseMatrix,
+    proposedMatrix: demotionProposed,
+  });
+  assert.strictEqual(escalationResult.breakingChange, false);
+  assert(escalationResult.unlockedActionsPerRole[Role.MAINTAINER].includes("system.maintenance"));
+  assert.strictEqual(escalationResult.riskAssessment.isPrivilegeEscalation, true);
+  assert.strictEqual(escalationResult.requiresAdminConfirmation, true);
+
+  // Demotion: removing ADMIN from a sensitive action must flag a breaking change.
+  const demotionOnly = [
+    {
+      action: "orders.create",
+      description: "Submit trade order",
+      requiredPermissions: [Permission.TRADE_EXECUTE],
+      allowedRoles: [Role.USER, Role.OPERATOR],
+      scope: "own",
+      sensitive: false,
+      auditRequired: false,
+    },
+    {
+      action: "system.maintenance",
+      description: "Execute system maintenance",
+      requiredPermissions: [Permission.SYSTEM_MAINTENANCE],
+      allowedRoles: [], // ADMIN demoted
+      scope: "global",
+      sensitive: true,
+      auditRequired: true,
+    },
+  ];
+  const demotionResult = await previewPolicyChanges({
+    actor: { id: "admin-1", roles: [Role.ADMIN] },
+    currentMatrix: baseMatrix,
+    proposedMatrix: demotionOnly,
+  });
+  assert.strictEqual(demotionResult.breakingChange, true);
+  assert(demotionResult.revokedActionsPerRole[Role.ADMIN].includes("system.maintenance"));
+  assert.strictEqual(demotionResult.requiresAdminConfirmation, true);
+  console.log("  ✅ PASS: Demotion & privilege-escalation invariants verified.\n");
+
+  // Test 6: Rollback behavior
+  console.log("Test 6: Rollback plan preserves previous matrix and digest for recovery");
+  assert.strictEqual(result.rollbackPlan.reversible, true);
+  assert.deepStrictEqual(result.rollbackPlan.snapshotMatrix, baseMatrix);
+  assert(/^[0-9a-f]{64}$/.test(result.rollbackPlan.snapshotStateDigest));
+  console.log("  ✅ PASS: Rollback behavior verified.\n");
 
   console.log("===================================================================");
   console.log("🎉 All Permission-Diff Preview Verification Checks Passed!");

@@ -33,6 +33,6 @@
       "src/*": ["src/*"]
     }
   },
-  "include": ["src/**/*"],
+  "include": ["src/**/*", "test/load"],
   "exclude": ["node_modules", "dist", "test"]
 }

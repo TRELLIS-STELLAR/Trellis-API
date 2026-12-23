@@ -1,7 +1,7 @@
 import { Injectable, Logger, Optional, Inject } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { InjectQueue } from "@nestjs/bull";
-import { Queue } from "bull";
+import { InjectQueue } from "@nestjs/bullmq";
+import { Queue } from "bullmq";
 import * as nodemailer from "nodemailer";
 import { Transporter } from "nodemailer";
 
@@ -274,7 +274,7 @@ export class EmailService {
   }
 
   /**
-   * Generic send mail method. Queues transactional email to Bull queue with backoff strategy if available.
+   * Generic send mail method. Queues transactional email to BullMQ with backoff strategy if available.
    */
   async sendMail(options: EmailJobOptions): Promise<{ messageId: string; previewUrl?: string }> {
     if (this.emailQueue) {

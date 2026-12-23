@@ -3,7 +3,7 @@ import {
   ForbiddenException,
   UnauthorizedException,
 } from "@nestjs/common";
-import * as speakeasy from "speakeasy";
+import { generate, generateSecret, verify } from "otplib";
 import { AdminTwoFactorGuard, RedisLikeClient } from "./admin-two-factor.guard";
 
 describe("AdminTwoFactorGuard", () => {
@@ -15,7 +15,7 @@ describe("AdminTwoFactorGuard", () => {
   let mockRedis: RedisLikeClient;
   let redisStore: Map<string, string>;
 
-  const secret = speakeasy.generateSecret();
+  const secret = generateSecret();
 
   const contextWith = (
     user: unknown,
@@ -32,19 +32,19 @@ describe("AdminTwoFactorGuard", () => {
     isTwoFactorEnabled = jest.fn();
     validateTotpToken = jest
       .fn()
-      .mockImplementation((_userId, token, window = 1) =>
-        speakeasy.totp.verify({
-          secret: secret.base32,
-          encoding: "base32",
+      .mockImplementation(async (_userId, token, window = 1) => {
+        const result = await verify({
+          secret,
           token,
-          window,
-        }),
-      );
+          epochTolerance: window * 30,
+        });
+        return result.valid;
+      });
     userRepository = { findOne: jest.fn() };
     twoFactorRepository = {
       findOne: jest.fn().mockResolvedValue({
         userId: "admin-1",
-        secret: secret.base32,
+        secret,
         isEnabled: true,
         status: "verified",
       }),
@@ -128,10 +128,7 @@ describe("AdminTwoFactorGuard", () => {
   describe("TOTP token replay protection & clock skew tolerance", () => {
     it("allows admin with a fresh valid TOTP token in request header", async () => {
       isTwoFactorEnabled.mockResolvedValue(true);
-      const token = speakeasy.totp({
-        secret: secret.base32,
-        encoding: "base32",
-      });
+      const token = await generate({ secret });
 
       const ctx = contextWith(
         { id: "admin-1", role: "admin", twoFactorVerified: false },
@@ -144,10 +141,7 @@ describe("AdminTwoFactorGuard", () => {
 
     it("rejects replaying the same TOTP token twice with 401 Unauthorized", async () => {
       isTwoFactorEnabled.mockResolvedValue(true);
-      const token = speakeasy.totp({
-        secret: secret.base32,
-        encoding: "base32",
-      });
+      const token = await generate({ secret });
 
       const ctx1 = contextWith(
         { id: "admin-1", role: "admin", twoFactorVerified: false },
@@ -174,10 +168,9 @@ describe("AdminTwoFactorGuard", () => {
     it("accepts TOTP token with +/- 1 step clock skew tolerance", async () => {
       isTwoFactorEnabled.mockResolvedValue(true);
       // Generate token for previous step (-30s)
-      const pastToken = speakeasy.totp({
-        secret: secret.base32,
-        encoding: "base32",
-        time: Math.floor(Date.now() / 1000) - 30,
+      const pastToken = await generate({
+        secret,
+        epoch: Math.floor(Date.now() / 1000) - 30,
       });
 
       const ctx = contextWith(
@@ -212,10 +205,7 @@ describe("AdminTwoFactorGuard", () => {
       );
 
       isTwoFactorEnabled.mockResolvedValue(true);
-      const token = speakeasy.totp({
-        secret: secret.base32,
-        encoding: "base32",
-      });
+      const token = await generate({ secret });
 
       const ctx1 = contextWith(
         { id: "admin-1", role: "admin", twoFactorVerified: false },

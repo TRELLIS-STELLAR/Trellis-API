@@ -697,18 +697,18 @@ export class EnvironmentVariables {
   @IsString()
   AZURE_STORAGE_CONTAINER?: string;
 
-  /** Redis host for webhook Bull queue (falls back to REDIS_HOST). */
+  /** Redis host for webhook BullMQ queue (falls back to REDIS_HOST). */
   @IsOptional()
   @IsString()
   REDIS_HOST?: string;
 
-  /** Redis port for webhook Bull queue (falls back to 6379). */
+  /** Redis port for webhook BullMQ queue (falls back to 6379). */
   @IsOptional()
   @IsNumber()
   @Transform(({ value }) => parseInt(value, 10) || 6379)
   REDIS_PORT?: number;
 
-  /** Redis password for webhook Bull queue. */
+  /** Redis password for webhook BullMQ queue. */
   @IsOptional()
   @IsString()
   REDIS_PASSWORD?: string;

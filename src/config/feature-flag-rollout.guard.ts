@@ -1,5 +1,14 @@
-import { Injectable, Logger } from "@nestjs/common";
+import {
+  ForbiddenException,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from "@nestjs/common";
 import { FeatureFlag, FeatureFlagsService } from "./feature-flags.service";
+
+const KNOWN_FEATURE_FLAGS: ReadonlySet<string> = new Set(
+  Object.values(FeatureFlag).filter((value): value is string => typeof value === "string"),
+);
 
 export interface RolloutHealth {
   healthy: boolean;
@@ -22,6 +31,10 @@ export interface GuardedRolloutOptions<T> {
   rollbackVerificationAttempts?: number;
   /** Base delay between retry checks; each delay is multiplied by its attempt number. */
   rollbackVerificationBackoffMs?: number;
+  /** Maximum number of attempts for transient verify failures, including the first. */
+  verifyAttempts?: number;
+  /** Base delay between verify retries; each delay is multiplied by its attempt number. */
+  verifyBackoffMs?: number;
 }
 
 export interface GuardedRolloutResult<T> {
@@ -61,18 +74,62 @@ export class RolloutRecoveryError extends Error {
 /**
  * Runs a canary change in an async-local feature-flag scope, checks health,
  * and compensates and verifies the pre-rollout invariant on any failure.
+ *
+ * Edge cases and recovery behavior:
+ * - Inputs are validated before any side effect: `scopeId` must be non-empty,
+ *   `flag` must be a known {@link FeatureFlag} value, and `execute`, `verify`,
+ *   `rollback`, and `verifyRollback` must be functions. Invalid input throws a
+ *   `TypeError`/`RangeError` and never triggers rollback.
+ * - Authorization failures (`UnauthorizedException` / `ForbiddenException`)
+ *   thrown by `execute` or `verify` are treated like any other rollout failure:
+ *   the change is compensated and the original error is preserved as
+ *   `rolloutCause` on the thrown {@link GuardedRolloutAbortedError}.
+ * - Transient `verify` failures (thrown errors or `healthy: false`) are retried
+ *   up to `verifyAttempts` times with linear backoff (`verifyBackoffMs * attempt`).
+ *   Non-transient authorization failures are never retried.
+ * - If `execute` throws before producing a value, `rollback` is invoked with
+ *   `undefined` so partial effects can still be compensated. `rollback` must be
+ *   idempotent because it may be called after a partially completed `execute`.
+ * - Rollback verification is retried up to `rollbackVerificationAttempts` times
+ *   with linear backoff. If compensation or verification still fails, a
+ *   {@link RolloutRecoveryError} is thrown carrying both the original rollout
+ *   cause and the recovery cause, signalling that manual recovery is required.
+ * - Overrides are scoped to the async-local context only and never mutate
+ *   process-wide configuration; the flag is disabled again for the rollback
+ *   scope and restored automatically when the scope exits.
  */
 @Injectable()
 export class FeatureFlagRolloutGuard {
   private readonly logger = new Logger(FeatureFlagRolloutGuard.name);
 
   async run<T>(options: GuardedRolloutOptions<T>): Promise<GuardedRolloutResult<T>> {
-    const scopeId = options.scopeId.trim();
+    if (!options || typeof options !== "object") {
+      throw new TypeError("rollout options must be an object");
+    }
+    const scopeId = typeof options.scopeId === "string" ? options.scopeId.trim() : "";
     if (!scopeId) throw new TypeError("scopeId must be a non-empty rollout identifier");
+    if (!KNOWN_FEATURE_FLAGS.has(options.flag as unknown as string)) {
+      throw new TypeError(`flag must be a known FeatureFlag value; received '${String(options.flag)}'`);
+    }
+    if (typeof options.execute !== "function") {
+      throw new TypeError("execute must be a function");
+    }
+    if (typeof options.verify !== "function") {
+      throw new TypeError("verify must be a function");
+    }
+    if (typeof options.rollback !== "function") {
+      throw new TypeError("rollback must be a function");
+    }
+    if (typeof options.verifyRollback !== "function") {
+      throw new TypeError("verifyRollback must be a function");
+    }
+
     const rollbackVerificationAttempts =
       options.rollbackVerificationAttempts ?? 3;
     const rollbackVerificationBackoffMs =
       options.rollbackVerificationBackoffMs ?? 100;
+    const verifyAttempts = options.verifyAttempts ?? 3;
+    const verifyBackoffMs = options.verifyBackoffMs ?? 100;
     if (
       !Number.isInteger(rollbackVerificationAttempts) ||
       rollbackVerificationAttempts < 1 ||
@@ -91,6 +148,12 @@ export class FeatureFlagRolloutGuard {
         "rollbackVerificationBackoffMs must be between 0 and 10000",
       );
     }
+    if (!Number.isInteger(verifyAttempts) || verifyAttempts < 1 || verifyAttempts > 5) {
+      throw new RangeError("verifyAttempts must be an integer between 1 and 5");
+    }
+    if (!Number.isFinite(verifyBackoffMs) || verifyBackoffMs < 0 || verifyBackoffMs > 10_000) {
+      throw new RangeError("verifyBackoffMs must be between 0 and 10000");
+    }
 
     let value: T | undefined;
     let cause: unknown;
@@ -104,21 +167,46 @@ export class FeatureFlagRolloutGuard {
           // Preserve the result before verification so a thrown health check
           // can still compensate effects produced by the completed operation.
           value = result;
-          return { value: result, health: await options.verify(result) };
+
+          let lastVerifyError: unknown;
+          for (let attempt = 1; attempt <= verifyAttempts; attempt += 1) {
+            try {
+              const attemptHealth = await options.verify(result);
+              if (attemptHealth && attemptHealth.healthy === true) {
+                return { value: result, health: attemptHealth };
+              }
+              lastVerifyError = new Error(
+                attemptHealth?.details
+                  ? `Rollout health check failed: ${attemptHealth.details}`
+                  : "Rollout health check returned unhealthy.",
+              );
+            } catch (error) {
+              // Authorization failures are terminal and must not be retried.
+              if (
+                error instanceof UnauthorizedException ||
+                error instanceof ForbiddenException
+              ) {
+                throw error;
+              }
+              lastVerifyError = error;
+            }
+
+            if (attempt < verifyAttempts) {
+              this.logger.warn(
+                `Feature-flag rollout '${scopeId}' verify attempt ${attempt}/${verifyAttempts} failed; retrying.`,
+              );
+              await new Promise((resolve) =>
+                setTimeout(resolve, verifyBackoffMs * attempt),
+              );
+            }
+          }
+          throw lastVerifyError;
         },
       );
       value = rollout.value;
       health = rollout.health;
-      if (!health || health.healthy !== true) {
-        cause = new Error(
-          health?.details
-            ? `Rollout health check failed: ${health.details}`
-            : "Rollout health check returned unhealthy.",
-        );
-      } else {
-        this.logger.log(`Feature-flag rollout '${scopeId}' passed verification.`);
-        return { status: "healthy", scopeId, value: rollout.value, health };
-      }
+      this.logger.log(`Feature-flag rollout '${scopeId}' passed verification.`);
+      return { status: "healthy", scopeId, value: rollout.value, health };
     } catch (error) {
       cause = error;
     }

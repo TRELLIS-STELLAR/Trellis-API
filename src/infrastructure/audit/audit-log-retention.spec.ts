@@ -355,6 +355,58 @@ describe("AuditLog Retention Enforcement for Sensitive Metadata", () => {
       expect(result.remainingIds).toEqual(["stuck-record-1"]);
     });
 
+    it("retries deletion verification after a transient read failure during enforcement", async () => {
+      const oldDate = new Date("2010-01-01");
+      const eligible = { id: "log-transient-verify", createdAt: oldDate, metadata: null };
+      let deleted = false;
+      const repo = {
+        find: jest.fn().mockImplementation((query) => {
+          if (query?.where?.id) {
+            return Promise.resolve(deleted ? [] : [eligible]);
+          }
+          return Promise.resolve([eligible]);
+        }),
+        remove: jest.fn().mockImplementation(async () => {
+          deleted = true;
+        }),
+      };
+      const service = new AuditLogService(repo as any, {} as any, {} as any);
+
+      const report = await service.enforceRetention(RETENTION_CUTOFF);
+
+      expect(report.verificationPassed).toBe(true);
+      expect(report.verifiedDeletedCount).toBe(1);
+      expect(report.unverifiedIds).toEqual([]);
+    });
+
+    it("retries the delete once and re-verifies when the store silently keeps rows", async () => {
+      const oldDate = new Date("2010-01-01");
+      const eligible = { id: "log-stuck", createdAt: oldDate, metadata: null };
+      let present = true;
+      const repo = {
+        find: jest.fn().mockImplementation((query) => {
+          if (query?.where?.id) {
+            return Promise.resolve(present ? [eligible] : []);
+          }
+          return Promise.resolve([eligible]);
+        }),
+        remove: jest
+          .fn()
+          .mockImplementationOnce(async () => undefined) // silent no-op #1
+          .mockImplementationOnce(async () => {
+            present = false;
+          }),
+      };
+      const service = new AuditLogService(repo as any, {} as any, {} as any);
+
+      const report = await service.enforceRetention(RETENTION_CUTOFF);
+
+      expect(repo.remove).toHaveBeenCalledTimes(2);
+      expect(report.verificationPassed).toBe(true);
+      expect(report.verifiedDeletedCount).toBe(1);
+      expect(report.unverifiedIds).toEqual([]);
+    });
+
     it("retries deletion verification transient errors with exponential backoff and succeeds", async () => {
       const repo = {
         find: jest

@@ -126,10 +126,17 @@ export class NonceGuard implements CanActivate {
     this.ttlSeconds = resolveNonceTtlSeconds(ttlSeconds);
 
     if (!this.redis) {
-      this.logger.warn(
+      const message =
         "No Redis client configured — nonce replay protection is limited to this process. " +
-          "Set REDIS_URL before running more than one API node.",
-      );
+        "Set REDIS_URL before running more than one API node.";
+
+      if (process.env.NODE_ENV === "production") {
+        this.logger.error(
+          `[PRODUCTION] ${message} Replay protection is NOT shared across replicas.`,
+        );
+      } else {
+        this.logger.warn(message);
+      }
     }
   }
 

@@ -95,6 +95,10 @@ export class LoggerService implements NestLoggerService {
     this._log("verbose", this.toEntry(message, context));
   }
 
+  trace(message: unknown, context?: string): void {
+    this._log("trace", this.toEntry(message, context));
+  }
+
   // -------------------------------------------------------------------------
   // Extended structured API
   // -------------------------------------------------------------------------
@@ -176,7 +180,11 @@ export class LoggerService implements NestLoggerService {
     if (correlationId && meta.correlationId === undefined)
       meta.correlationId = correlationId;
     this.winston[level](
-      redactBounded(String(message), MAX_ERROR_MESSAGE_LENGTH, redactSecretValues),
+      redactBounded(
+        String(message),
+        MAX_ERROR_MESSAGE_LENGTH,
+        redactSecretValues,
+      ),
       sanitizeObject(meta as Record<string, unknown>),
     );
   }
@@ -254,6 +262,10 @@ export class ScopedLoggerService implements NestLoggerService {
 
   verbose(message: unknown): void {
     this.parent.verbose(message, this.context);
+  }
+
+  trace(message: unknown): void {
+    this.parent.trace(message, this.context);
   }
 
   info(

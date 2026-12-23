@@ -376,7 +376,7 @@ describe("DeFi workflow chaos", () => {
         service.syncPosition({ userId: "u", protocolName: "aave", chainId: 1, positionId: "pos-retry", adapterUrl: "" }),
       ).rejects.toThrow();
 
-      // Second attempt succeeds (simulates Bull retry)
+      // Second attempt succeeds (simulates BullMQ retry)
       calls = 1; // reset so next call is the "second" attempt
       const service2 = new PositionSyncService(
         positionRepo,
