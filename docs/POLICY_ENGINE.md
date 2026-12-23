@@ -44,9 +44,9 @@ Before applying high-impact or irreversible policy mutations, maintainers can si
 | Method & Route | Purpose |
 | --- | --- |
 | `POST /policy/simulations/preview` | Runs a read-only (`dryRun: true`, `readOnly: true`) simulation preview and returns field-level diffs, redacted affected user/record summaries, expected side effects, rollback constraints, and a deterministic `commitToken`. |
-| `POST /policy/simulations/assert` | Validates that a proposed policy change passes domain invariants, uses a fresh snapshot, and carries a matching `commitToken` when high-impact or non-reversible. |
-| `POST /policy/simulations/commit` | Verifies `assertProceedable`, applies the policy change, and records an immutable `PolicyCommitRecord` with the prior policy snapshot for rollback. |
-| `POST /policy/simulations/rollback/:commitId` | Restores the previous policy configuration from the commit snapshot and returns any manual recovery steps required for partially reversible or irreversible side effects. |
+| `POST /policy/simulations/assert` | Validates that a proposed policy change passes domain invariants, rejects baseline drift, uses a fresh snapshot, and carries a matching `commitToken` (compared with timing-safe equality) when high-impact or non-reversible. |
+| `POST /policy/simulations/commit` | Verifies `assertProceedable`, applies the policy change, and records an immutable `PolicyCommitRecord` with the prior policy snapshot for rollback. Identical retries of the latest active commit by the same actor and reason return the existing record idempotently. |
+| `POST /policy/simulations/rollback/:commitId` | Restores the previous policy configuration from the commit snapshot (LIFO order only) and returns any manual recovery steps required for partially reversible or irreversible side effects. |
 | `GET /policy/simulations/active` | Returns the currently active policy configuration across all domains. |
 | `GET /policy/simulations/history` | Lists committed policy changes and their rollback status. |
 | `GET /policy/simulations/metrics` | Returns observability counters by domain, status, impact severity, and reversibility. |
@@ -67,6 +67,16 @@ Before applying high-impact or irreversible policy mutations, maintainers can si
    - Proposed policies that violate safety bounds—such as adding `ADMIN` to `auth_access.disallowedRoles`, setting `trading.maxOrderAmount <= 0`, disabling all DeFi adapters without `emergencyExitOnly`, or emptying `notification_routing.mandatorySecurityChannels`—are rejected with actionable `validationErrors`.
 5. **Sensitive identifier redaction**:
    - All `ownerId` and `affectedUserIds` fields in preview reports are masked via `maskIdentifier` (e.g. `user...0002`) so simulation previews and audit logs never leak raw wallet addresses, session tokens, or PII.
+6. **Future-dated snapshots / clock skew**:
+   - A snapshot whose `observedAt` is more than `MAX_FUTURE_CLOCK_SKEW_SECONDS` (60s) ahead of `asOf` is treated as stale (`completeness: "stale_snapshot"`), so a future timestamp cannot be used to bypass freshness checks or block commits indefinitely.
+7. **Fail-closed population snapshot loading (`POLICY_SNAPSHOT_UNAVAILABLE`)**:
+   - When a configured `POLICY_POPULATION_PROVIDER` is used, snapshot loading retries transient errors up to 2 attempts (errors marked `retryable: false` fail immediately). If every attempt fails, preview throws HTTP 503 `POLICY_SNAPSHOT_UNAVAILABLE` rather than falling back to a synthetic default snapshot, because an outage must not mask affected records or enable unsafe commits.
+8. **Baseline drift (`POLICY_BASELINE_DRIFT`)**:
+   - `assert` and `commit` reject a caller-supplied `currentPolicy` whose canonicalized value differs from the active policy for the domain. Callers must omit `currentPolicy` or re-run preview against the active baseline; this prevents forging a rollback snapshot or hiding the real diff.
+9. **Idempotent commit retry**:
+   - Replaying an identical `commit` (same domain, actor, trimmed reason, preview digest, and token) while that commit is still the latest active commit on the domain returns the existing `PolicyCommitRecord` without applying it again. Once a newer active commit exists, the replay no longer matches and proceeds through normal validation.
+10. **Rollback ordering (`POLICY_ROLLBACK_OUT_OF_ORDER`)**:
+    - Rollback must be performed in LIFO order. Attempting to roll back an older commit while a newer active commit exists on the same domain returns HTTP 400 with the blocking commit id instead of clobbering newer policy changes. Already-rolled-back commits return HTTP 400.
 
 ---
 
@@ -80,7 +90,7 @@ Every simulation preview classifies reversibility into one of three tiers and at
 | `partially_reversible` | `REJECTED_TRADES_REQUIRE_RESUBMISSION` | Rejected in-flight trades are not automatically re-queued when limits are relaxed. | 1. Roll back the `trading` policy commit.<br>2. Query audit logs for `TRADE_AMOUNT_LIMIT_EXCEEDED` / `ASSET_NOT_ALLOWED` rejections during the active window.<br>3. Instruct clients or rebalancing workers to resubmit with fresh idempotency keys. |
 | `partially_reversible` | `PORTFOLIO_TARGETS_REQUIRE_VERSION_RESTORE` / `IN_FLIGHT_QUEUE_DRAIN_REQUIRED` | Lowered drift thresholds trigger immediate rebalance trades; tightened weight limits force new `TargetAllocationVersion` rows. | 1. Roll back the `portfolio_rebalancing` policy commit.<br>2. Drain unexecuted rebalancing jobs.<br>3. Inspect `GET /portfolio/:portfolioId/allocations/history` if prior target versions must be restored. |
 | `partially_reversible` | `NOTIFICATION_OVERRIDES_REQUIRE_SNAPSHOT_RESTORE` | Security notifications already dispatched over mandatory channels cannot be recalled. | 1. Roll back the `notification_routing` policy commit.<br>2. Verify stored `NotificationPreference` rows remain unmodified. |
-| `irreversible` | `IRREVERSIBLE_ONCHAIN_DEFI_EXIT` | Emergency DeFi exits and collateral deleveraging settle on external protocols (`Aave`, `Compound`) and cannot be undone by API config rollback. | 1. Pause the `defi-emergency-exit` Bull queue immediately.<br>2. Roll back the `defi_adapters` policy commit to stop unsubmitted jobs.<br>3. Run position reconciliation to re-sync positions that already settled on-chain. |
+| `irreversible` | `IRREVERSIBLE_ONCHAIN_DEFI_EXIT` | Emergency DeFi exits and collateral deleveraging settle on external protocols (`Aave`, `Compound`) and cannot be undone by API config rollback. | 1. Pause the `defi-emergency-exit` BullMQ queue immediately.<br>2. Roll back the `defi_adapters` policy commit to stop unsubmitted jobs.<br>3. Run position reconciliation to re-sync positions that already settled on-chain. |
 | `irreversible` | `IRREVERSIBLE_SESSION_REVOCATION` | Invalidated JWTs and terminated sessions cannot be silently re-hydrated; users must re-authenticate. | 1. Roll back the `auth_access` policy commit.<br>2. Clear auth rate-limit buckets so returning users are not throttled during re-login.<br>3. Monitor `/auth/challenge` and `/auth/verify` error rates. |
 
 ---

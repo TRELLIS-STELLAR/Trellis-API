@@ -1,6 +1,6 @@
 import { Module, OnModuleInit } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
-import { BullModule } from "@nestjs/bull";
+import { BullModule } from "@nestjs/bullmq";
 import { DiscoveryModule, DiscoveryService } from "@nestjs/core";
 
 // Entities
@@ -12,7 +12,9 @@ import { DeFiRiskAssessment } from "./entities/defi-risk-assessment.entity";
 
 // Services
 import { PositionTrackingService } from "./services/position-tracking.service";
+import { YieldDataService } from "./services/yield-data.service";
 import { YieldOptimizationService } from "./services/yield-optimization.service";
+import { YieldRecommendationService } from "./services/yield-recommendation.service";
 import { RiskAssessmentService } from "./services/risk-assessment.service";
 import { TransactionOptimizationService } from "./services/transaction-optimization.service";
 import { StakingService } from "./services/staking.service";
@@ -27,7 +29,7 @@ import { ProtocolAdapter } from "./protocols/protocol-adapter.interface";
 import { DeFiController } from "./defi.controller";
 import { TradeController } from "./trade.controller";
 import { TradeLockService } from "./trade-lock.service";
-import { PolicyModule } from "../policy/policy.module";
+import { PolicyModule } from "src/policy/policy.module";
 
 @Module({
   imports: [
@@ -102,6 +104,8 @@ import { PolicyModule } from "../policy/policy.module";
 
     // Services
     PositionTrackingService,
+    YieldDataService,
+    YieldRecommendationService,
     YieldOptimizationService,
     RiskAssessmentService,
     TransactionOptimizationService,
@@ -112,6 +116,8 @@ import { PolicyModule } from "../policy/policy.module";
   exports: [
     ProtocolRegistry,
     PositionTrackingService,
+    YieldDataService,
+    YieldRecommendationService,
     YieldOptimizationService,
     RiskAssessmentService,
     TransactionOptimizationService,

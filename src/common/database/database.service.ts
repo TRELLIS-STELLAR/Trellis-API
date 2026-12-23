@@ -130,28 +130,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async runMigration(name: string): Promise<void> {
-    this.logger.log(`Running migration: ${name}`);
-    try {
-      const queryRunner = this.dataSource.createQueryRunner();
-      await queryRunner.connect();
-      await queryRunner.startTransaction();
-      try {
-        await queryRunner.query(`SELECT * FROM ${name}`);
-        await queryRunner.commitTransaction();
-        this.logger.log(`Migration ${name} completed successfully`);
-      } catch (error) {
-        await queryRunner.rollbackTransaction();
-        throw error;
-      } finally {
-        await queryRunner.release();
-      }
-    } catch (error) {
-      this.logger.error(`Migration ${name} failed`, error);
-      throw error;
-    }
-  }
-
   async createTransaction<T>(fn: (queryRunner: any) => Promise<T>): Promise<T> {
     const queryRunner = this.dataSource.createQueryRunner();
     try {

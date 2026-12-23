@@ -13,6 +13,7 @@ import { EventEmitterModule } from "@nestjs/event-emitter";
 import { validate } from "class-validator";
 import { plainToInstance } from "class-transformer";
 import { EnvironmentVariables } from "./config/env.validation";
+import { createRuntimeTypeOrmOptions } from "./config/typeorm.config";
 
 import { AppController } from "./app.controller";
 import { AppService } from "./app.service";
@@ -24,7 +25,6 @@ import { PortfolioModule as TargetAllocationModule } from "./portfolio/portfolio
 // Modules – core
 import { AuthModule } from "./core/auth/auth.module";
 import { UserModule } from "./core/user/user.module";
-import { ProfileModule } from "./core/profile/profile.module";
 import { InvitationModule } from "./core/invitation/invitation.module";
 import { OwnershipTransferModule } from "./core/ownership/ownership-transfer.module";
 import { OwnershipTransfer } from "./core/ownership/entities/ownership-transfer.entity";
@@ -176,11 +176,13 @@ import { FeatureRolloutModule } from "./infrastructure/feature-rollout/feature-r
 // Guards
 import { APP_FILTER } from "@nestjs/core";
 import { DistributedRateLimitGuard } from "./rate-limiting/rate-limiting.guard";
+import { QuotaEnforcementGuard } from "./common/guard/quota-enforcement.guard";
 import { RolesGuard } from "./common/guard/roles.guard";
 import { KycGuard } from "./common/guard/kyc.guard";
 import { ImpersonationGuard } from "./core/auth/guards/impersonation.guard";
 import { StrategyAuthGuard } from "./core/auth/guards/strategy-auth.guard";
 import { GlobalExceptionFilter } from "./common/filters/global-exception.filter";
+import { ProblemDetailsModule } from "./common/errors/problem-details.module";
 import { SubmissionVerifierService } from "./blockchain/oracle/submission-verifier.service";
 import { SearchModule } from "./search/search.module";
 import { SearchRecord } from "./search/entities/search-record.entity";
@@ -225,6 +227,13 @@ import { PauseAuditLog } from "./infrastructure/pause-control/entities/pause-aud
 import { InvariantReportEntity } from "./monitoring/invariant-monitor/entities/invariant-report.entity";
 import { ReleaseModule } from "./common/release/release.module";
 import { DomainModulesModule } from "./domains/domain-modules.module";
+// Billing entities (issue #637)
+import { AccountPlan } from "./billing/entities/account-plan.entity";
+import { Subscription } from "./billing/entities/subscription.entity";
+import { MeteredUsage } from "./billing/entities/metered-usage.entity";
+import { BillingAuditRecord } from "./billing/entities/billing-audit-record.entity";
+// Passkey credential entity (issue #638)
+import { PasskeyCredential } from "./core/auth/entities/passkey-credential.entity";
 
 @Module({
   imports: [
@@ -249,44 +258,27 @@ import { DomainModulesModule } from "./domains/domain-modules.module";
       },
     }),
 
-    // ✅ ONLY ONE TypeORM CONFIG (Async)
+    // ✅ ONLY ONE TypeORM CONFIG (Async) — shared with src/config/typeorm.config.ts
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
-      useFactory: (configService: ConfigService) => {
-        const isProduction = configService.get("NODE_ENV") === "production";
-
-        if (isProduction && !configService.get("DATABASE_URL")) {
-          throw new Error("DATABASE_URL must be set in production");
-        }
-
-        // Use DATABASE_URL from environment if available, otherwise fall back to individual settings
-        const databaseUrl = configService.get<string>("DATABASE_URL");
-        return {
-          type: "postgres",
-          url: databaseUrl, // TypeORM can directly parse the DATABASE_URL string
-          host: "localhost",
-          port: 5432,
-          username: "postgres",
-          password: configService.get<string>("DATABASE_PASSWORD"),
-          database: "swaptrade",
-          autoLoadEntities: true,
+      useFactory: (configService: ConfigService) =>
+        createRuntimeTypeOrmOptions(configService, {
           // Issue #141: the soft-delete cascade subscriber has to be listed
           // here for TypeORM to register it. It ships with an empty target
           // list, so registering it changes nothing until cascade targets are
           // declared deliberately.
           subscribers: [SoftDeleteCascadeSubscriber],
-          synchronize: true,
-          logging: true,
-          ssl: isProduction ? { rejectUnauthorized: false } : false,
-          extra: {
-            max: 20,
-            idleTimeoutMillis: 30000,
-            connectionTimeoutMillis: 5000,
-          },
-          migrationsRun: false,
-        };
-      },
+          // Issue #637: billing state persisted instead of in-memory maps.
+          // Issue #638: WebAuthn passkey credentials persisted.
+          entities: [
+            AccountPlan,
+            Subscription,
+            MeteredUsage,
+            BillingAuditRecord,
+            PasskeyCredential,
+          ],
+        }),
     }),
 
     TargetAllocationModule,
@@ -296,7 +288,6 @@ import { DomainModulesModule } from "./domains/domain-modules.module";
     /* Domain modules own their feature imports and TypeORM registrations. */
     AuthModule,
     UserModule,
-    ProfileModule,
     InvitationModule,
     OwnershipTransferModule,
     AuditModule,
@@ -362,6 +353,8 @@ import { DomainModulesModule } from "./domains/domain-modules.module";
     AbuseDetectionModule,
     AccessibilityModule,
     ReleaseModule,
+    // Stable problem-details error registry + filter wiring (issue #619)
+    ProblemDetailsModule,
   ],
 
   controllers: [AppController, QuotaAdminController, ErrorCatalogController],
@@ -379,6 +372,10 @@ import { DomainModulesModule } from "./domains/domain-modules.module";
     {
       provide: APP_GUARD,
       useClass: DistributedRateLimitGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: QuotaEnforcementGuard,
     },
     {
       provide: APP_GUARD,

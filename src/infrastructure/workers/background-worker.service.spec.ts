@@ -5,13 +5,17 @@ import { JobStatus, JobPriority, DEFAULT_RETRY_POLICY } from "./worker.interface
 describe("BackgroundWorkerService", () => {
   let service: BackgroundWorkerService;
   let mockQueue: any;
+  let mockBullJob: { remove: jest.Mock; retry: jest.Mock };
 
   beforeEach(async () => {
+    mockBullJob = {
+      remove: jest.fn().mockResolvedValue(undefined),
+      retry: jest.fn().mockResolvedValue(undefined),
+    };
     mockQueue = {
       add: jest.fn().mockResolvedValue({ id: "job_123" }),
       remove: jest.fn().mockResolvedValue(undefined),
-      getJob: jest.fn().mockResolvedValue({ remove: jest.fn().mockResolvedValue(undefined) }),
-      on: jest.fn(),
+      getJob: jest.fn().mockResolvedValue(mockBullJob),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -165,6 +169,29 @@ describe("BackgroundWorkerService", () => {
       expect(retried).toBeDefined();
       expect(retried!.status).toBe(JobStatus.ACTIVE);
       expect(retried!.error).toBeUndefined();
+      expect(mockQueue.getJob).toHaveBeenCalledWith(job.id);
+      expect(mockBullJob.retry).toHaveBeenCalledWith("failed", {
+        resetAttemptsMade: true,
+        resetAttemptsStarted: true,
+      });
+      expect(mockQueue.add).toHaveBeenCalledTimes(1);
+    });
+
+    it("re-enqueues a failed job after BullMQ has removed its stored record", async () => {
+      const job = await service.enqueue({
+        type: "test.job",
+        payload: { data: "test" },
+      });
+      (service as any).updateJobStatus(job.id, JobStatus.FAILED);
+      mockQueue.getJob.mockResolvedValueOnce(undefined);
+
+      await service.retryJob(job.id);
+
+      expect(mockBullJob.retry).not.toHaveBeenCalled();
+      expect(mockQueue.add).toHaveBeenCalledTimes(2);
+      expect(mockQueue.add.mock.calls[1][2]).toEqual(
+        expect.objectContaining({ jobId: job.id }),
+      );
     });
 
     it("should return null for non-existent job", async () => {

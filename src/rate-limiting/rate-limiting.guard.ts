@@ -17,7 +17,7 @@ import {
   normalizeRateLimitTier,
   resolveRateLimitTierFromRole,
 } from "../config/quota.config";
-import { RateLimitStrategy } from "./interfaces";
+import { EndpointRateLimitRule, RateLimitStrategy } from "./interfaces";
 import { RateLimiterService } from "./rate-limiter.service";
 import {
   rateLimitAllowedTotal,
@@ -53,7 +53,17 @@ export class DistributedRateLimitGuard implements CanActivate {
 
     const clientIp = this.getClientIp(request);
     const userId = this.getUserId(request);
-    const path = this.getScope(request, options);
+    const endpointPath =
+      request.route?.path ||
+      request.path ||
+      request.originalUrl ||
+      request.url ||
+      "global";
+    const endpointRule = this.rateLimiter.getEndpointRule(
+      endpointPath,
+      request.method,
+    );
+    const path = this.getScope(request, options, endpointRule);
 
     // 1. Blacklist Check
     const isBlacklisted = await this.rateLimiter.isBlacklisted(
@@ -109,16 +119,17 @@ export class DistributedRateLimitGuard implements CanActivate {
 
     // 3. Resolve Policy
     const tier = this.resolveRequestTier(request);
-    const policy = this.resolvePolicy(options, tier);
+    const policy = this.resolvePolicy(options, tier, endpointRule);
 
     // 4. Dual-layer limits: an unauthenticated IP may not exhaust the
     //    quota of an authenticated user sharing its traffic, so each
     //    request is checked against BOTH the IP bucket and — for
     //    authenticated callers — the per-user bucket. The most restrictive
     //    surviving decision wins.
-    const scope = this.getScope(request, options);
+    const scope = this.getScope(request, options, endpointRule);
     const ipTracker = `ip:${clientIp}`;
-    const userTracker = userId !== undefined ? this.getTrackerKey(request) : null;
+    const userTracker =
+      userId !== undefined ? this.getTrackerKey(request) : null;
 
     const ipDecision = await this.rateLimiter.consume(
       this.buildRateLimitKey(ipTracker, scope, policy.tier),
@@ -148,16 +159,15 @@ export class DistributedRateLimitGuard implements CanActivate {
         policy.tier,
       );
       // Prefer the tighter bucket: a denial on either layer blocks.
-      decision =
-        !userDecision.allowed
-          ? userDecision
-          : !ipDecision.allowed
-            ? ipDecision
-            : {
-                ...userDecision,
-                remaining: Math.min(ipDecision.remaining, userDecision.remaining),
-                resetAt: Math.max(ipDecision.resetAt, userDecision.resetAt),
-              };
+      decision = !userDecision.allowed
+        ? userDecision
+        : !ipDecision.allowed
+          ? ipDecision
+          : {
+              ...userDecision,
+              remaining: Math.min(ipDecision.remaining, userDecision.remaining),
+              resetAt: Math.max(ipDecision.resetAt, userDecision.resetAt),
+            };
     }
 
     this.applyHeaders(response, policy, decision);
@@ -208,6 +218,7 @@ export class DistributedRateLimitGuard implements CanActivate {
   private resolvePolicy(
     options: RateLimitOptions | undefined,
     tier: RateLimitTier,
+    endpointRule?: EndpointRateLimitRule,
   ): ResolvedPolicy {
     const envPolicy = getRateLimitPolicyFromEnv(
       tier,
@@ -218,10 +229,11 @@ export class DistributedRateLimitGuard implements CanActivate {
       return {
         tier,
         label: tier,
-        limit: envPolicy.limit,
-        windowMs: envPolicy.windowMs,
-        burst: envPolicy.burst,
-        strategy: this.resolveStrategy(options?.strategy),
+        limit: endpointRule?.limit ?? envPolicy.limit,
+        windowMs: endpointRule?.windowMs ?? envPolicy.windowMs,
+        burst: endpointRule?.burst ?? envPolicy.burst,
+        strategy:
+          endpointRule?.strategy ?? this.resolveStrategy(options?.strategy),
       };
     }
 
@@ -236,10 +248,14 @@ export class DistributedRateLimitGuard implements CanActivate {
     return {
       tier: configuredTier,
       label: options.level || configuredTier,
-      limit: options.limit ?? levelPolicy.limit,
-      windowMs: options.windowMs ?? levelPolicy.windowMs,
-      burst: options.burst ?? levelPolicy.burst,
-      strategy: this.resolveStrategy(options.strategy),
+      limit: options.limit ?? endpointRule?.limit ?? levelPolicy.limit,
+      windowMs:
+        options.windowMs ?? endpointRule?.windowMs ?? levelPolicy.windowMs,
+      burst: options.burst ?? endpointRule?.burst ?? levelPolicy.burst,
+      strategy:
+        options.strategy ??
+        endpointRule?.strategy ??
+        this.resolveStrategy(options.strategy),
     };
   }
 
@@ -317,20 +333,32 @@ export class DistributedRateLimitGuard implements CanActivate {
   private getScope(
     request: {
       route?: { path?: string };
+      path?: string;
       originalUrl?: string;
       url?: string;
     },
     options: RateLimitOptions | undefined,
+    endpointRule?: EndpointRateLimitRule,
   ): string {
     if (options?.key) {
       return options.key;
+    }
+
+    if (endpointRule) {
+      return endpointRule.pathPattern;
     }
 
     if (!options) {
       return "global";
     }
 
-    return request.route?.path || request.originalUrl || request.url || "route";
+    return (
+      request.route?.path ||
+      request.path ||
+      request.originalUrl ||
+      request.url ||
+      "route"
+    );
   }
 
   private buildRateLimitKey(
@@ -356,7 +384,10 @@ export class DistributedRateLimitGuard implements CanActivate {
       // equivalents used by existing clients.
       ["RateLimit-Limit", policy.limit],
       ["RateLimit-Remaining", decision.remaining],
-      ["RateLimit-Reset", Math.max(0, Math.ceil((decision.resetAt - Date.now()) / 1000))],
+      [
+        "RateLimit-Reset",
+        Math.max(0, Math.ceil((decision.resetAt - Date.now()) / 1000)),
+      ],
       ["X-RateLimit-Limit", policy.limit],
       ["X-RateLimit-Remaining", decision.remaining],
       ["X-RateLimit-Reset", new Date(decision.resetAt).toISOString()],

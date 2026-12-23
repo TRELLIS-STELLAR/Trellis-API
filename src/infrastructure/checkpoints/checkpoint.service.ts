@@ -4,77 +4,97 @@
  * Provides at-most-once and at-least-once guarantees for external operations:
  * - Records checkpoints before and after external calls
  * - Supports idempotent retry with deduplication
+ * - Prevents concurrent duplicate execution with expiring leases
  * - Enables recovery from partial failures
  * - Tracks operation lifecycle and audit trail
- * - Prevents duplicate execution of non-idempotent operations
+ * - Optionally persists checkpoints through a durable store
  */
 
-import { Injectable, Logger } from '@nestjs/common';
-import { v4 as uuidv4 } from 'uuid';
+import {
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+  OnModuleInit,
+} from "@nestjs/common";
+import { v4 as uuidv4 } from "uuid";
+import {
+  CHECKPOINT_STORE,
+  CheckpointStore,
+  FileCheckpointStore,
+} from "./checkpoint.store";
+import {
+  CheckpointGuard,
+  CheckpointMetadata,
+  CheckpointPersistenceError,
+  CheckpointStats,
+  CheckpointStatus,
+  CreateCheckpointOptions,
+  OperationType,
+} from "./checkpoint.types";
 
-export enum CheckpointStatus {
-  PENDING = 'pending',
-  IN_PROGRESS = 'in_progress',
-  COMPLETED = 'completed',
-  FAILED = 'failed',
-  ROLLED_BACK = 'rolled_back',
-}
+export {
+  CheckpointPersistenceError,
+  CheckpointStatus,
+  OperationType,
+} from "./checkpoint.types";
+export type {
+  CheckpointGuard,
+  CheckpointMetadata,
+  CheckpointStats,
+  CreateCheckpointOptions,
+} from "./checkpoint.types";
 
-export enum OperationType {
-  HTTP_REQUEST = 'http_request',
-  DATABASE_WRITE = 'database_write',
-  EXTERNAL_API = 'external_api',
-  FILE_WRITE = 'file_write',
-  MESSAGE_PUBLISH = 'message_publish',
-  WEBHOOK_DELIVERY = 'webhook_delivery',
-  EMAIL_SEND = 'email_send',
-  PAYMENT_PROCESS = 'payment_process',
-}
+const DEFAULT_LEASE_MS = 5 * 60 * 1000;
+const TERMINAL_STATUSES = new Set<CheckpointStatus>([
+  CheckpointStatus.COMPLETED,
+  CheckpointStatus.FAILED,
+  CheckpointStatus.ROLLED_BACK,
+]);
 
-export interface CheckpointMetadata {
-  operationId: string;
-  operationType: OperationType;
-  idempotencyKey: string;
-  parentOperationId?: string;
-  correlationId?: string;
-  retryCount: number;
-  maxRetries: number;
-  createdAt: Date;
-  updatedAt: Date;
-  status: CheckpointStatus;
-  context: Record<string, any>;
-  request?: any;
-  response?: any;
-  error?: string;
-  completedAt?: Date;
-  rolledBackAt?: Date;
-  expiresAt?: Date;
-}
-
-export interface CheckpointGuard {
-  operationId: string;
-  canProceed: boolean;
-  previousResult?: any;
-  reason?: string;
-}
-
-export interface CheckpointStats {
-  totalCheckpoints: number;
-  pendingCheckpoints: number;
-  completedCheckpoints: number;
-  failedCheckpoints: number;
-  rolledBackCheckpoints: number;
-  duplicatesPrevented: number;
-  avgCompletionTimeMs: number;
+function positiveIntFromEnv(
+  value: string | undefined,
+  fallback: number,
+): number {
+  if (!value) return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
 }
 
 @Injectable()
-export class CheckpointService {
+export class CheckpointService implements OnModuleInit {
   private readonly logger = new Logger(CheckpointService.name);
   private readonly checkpoints = new Map<string, CheckpointMetadata>();
   private readonly idempotencyCache = new Map<string, string>(); // idempotencyKey -> operationId
   private readonly defaultTTL = 24 * 60 * 60 * 1000; // 24 hours
   private duplicatesPrevented = 0;
+  private readonly store?: CheckpointStore;
+  private readonly defaultLeaseMs: number;
+  private loaded = false;
+  private loading?: Promise<void>;
+  private mutationTail: Promise<void> = Promise.resolve();
+
+  constructor(
+    @Optional()
+    @Inject(CHECKPOINT_STORE)
+    store?: CheckpointStore,
+  ) {
+    this.store =
+      store ??
+      (process.env.CHECKPOINT_STORAGE_PATH
+        ? new FileCheckpointStore(process.env.CHECKPOINT_STORAGE_PATH)
+        : undefined);
+    this.defaultLeaseMs = positiveIntFromEnv(
+      process.env.CHECKPOINT_LEASE_MS,
+      DEFAULT_LEASE_MS,
+    );
+  }
+
+  async onModuleInit(): Promise<void> {
+    await this.ensureLoaded();
+  }
 
   /**
    * Create a checkpoint before executing an external operation.
@@ -84,123 +104,186 @@ export class CheckpointService {
     operationType: OperationType,
     idempotencyKey: string,
     context: Record<string, any> = {},
-    options: {
-      parentOperationId?: string;
-      correlationId?: string;
-      maxRetries?: number;
-      ttlMs?: number;
-      request?: any;
-    } = {},
+    options: CreateCheckpointOptions = {},
   ): Promise<CheckpointGuard> {
-    // Check for existing operation with same idempotency key
-    const existingOperationId = this.idempotencyCache.get(idempotencyKey);
-    
-    if (existingOperationId) {
-      const existing = this.checkpoints.get(existingOperationId);
-      
-      if (existing) {
-        // Operation already completed - return cached result
-        if (existing.status === CheckpointStatus.COMPLETED) {
-          this.duplicatesPrevented++;
-          this.logger.debug(
-            `Duplicate operation prevented: ${operationType} with key ${idempotencyKey}`,
-          );
-          
-          return {
-            operationId: existingOperationId,
-            canProceed: false,
-            previousResult: existing.response,
-            reason: 'Operation already completed',
-          };
-        }
-        
-        // Operation in progress - allow retry based on retry count
-        if (existing.status === CheckpointStatus.IN_PROGRESS) {
-          if (existing.retryCount >= existing.maxRetries) {
-            this.logger.warn(
-              `Max retries exceeded for operation ${existingOperationId}`,
-            );
-            
-            return {
-              operationId: existingOperationId,
-              canProceed: false,
-              reason: 'Max retries exceeded',
-            };
-          }
-          
-          // Increment retry count
-          existing.retryCount++;
-          existing.updatedAt = new Date();
-          
-          this.logger.log(
-            `Retrying operation ${existingOperationId} (attempt ${existing.retryCount}/${existing.maxRetries})`,
-          );
-          
-          return {
-            operationId: existingOperationId,
-            canProceed: true,
-          };
-        }
-        
-        // Operation failed - allow retry
-        if (existing.status === CheckpointStatus.FAILED) {
-          if (existing.retryCount >= existing.maxRetries) {
-            return {
-              operationId: existingOperationId,
-              canProceed: false,
-              reason: 'Max retries exceeded after failure',
-            };
-          }
-          
-          existing.retryCount++;
-          existing.status = CheckpointStatus.IN_PROGRESS;
-          existing.updatedAt = new Date();
-          existing.error = undefined;
-          
-          this.logger.log(
-            `Retrying failed operation ${existingOperationId} (attempt ${existing.retryCount}/${existing.maxRetries})`,
-          );
-          
-          return {
-            operationId: existingOperationId,
-            canProceed: true,
-          };
-        }
-      }
+    if (typeof idempotencyKey !== "string" || !idempotencyKey.trim()) {
+      throw new Error("idempotencyKey must be a non-empty string");
     }
 
-    // Create new checkpoint
-    const operationId = uuidv4();
-    const now = new Date();
-    const ttl = options.ttlMs ?? this.defaultTTL;
+    return this.runExclusive(async () => {
+      await this.ensureLoaded();
 
-    const checkpoint: CheckpointMetadata = {
-      operationId,
-      operationType,
-      idempotencyKey,
-      parentOperationId: options.parentOperationId,
-      correlationId: options.correlationId,
-      retryCount: 0,
-      maxRetries: options.maxRetries ?? 3,
-      createdAt: now,
-      updatedAt: now,
-      status: CheckpointStatus.IN_PROGRESS,
-      context,
-      request: options.request,
-      expiresAt: new Date(now.getTime() + ttl),
-    };
+      const now = new Date();
+      const leaseMs = options.leaseMs ?? this.defaultLeaseMs;
+      const existingOperationId = this.idempotencyCache.get(idempotencyKey);
 
-    this.checkpoints.set(operationId, checkpoint);
-    this.idempotencyCache.set(idempotencyKey, operationId);
+      if (existingOperationId) {
+        const existing = this.checkpoints.get(existingOperationId);
+        if (!existing) {
+          this.idempotencyCache.delete(idempotencyKey);
+        } else {
+          const terminal = TERMINAL_STATUSES.has(existing.status);
+          const expiredTerminal =
+            terminal &&
+            !!existing.expiresAt &&
+            existing.expiresAt.getTime() <= now.getTime();
 
-    this.logger.log(
-      `Checkpoint created: ${operationId} for ${operationType} (key: ${idempotencyKey})`,
-    );
+          if (!expiredTerminal) {
+            if (existing.operationType !== operationType) {
+              this.duplicatesPrevented++;
+              return {
+                operationId: existingOperationId,
+                canProceed: false,
+                reason: `Idempotency key already used for operation type ${existing.operationType}`,
+              };
+            }
 
-    return {
-      operationId,
-      canProceed: true,
-    };
+            if (
+              existing.actorId &&
+              (!options.actorId || existing.actorId !== options.actorId)
+            ) {
+              this.duplicatesPrevented++;
+              this.logger.warn(
+                `Rejected checkpoint reuse for ${existingOperationId}: actor mismatch`,
+              );
+              return {
+                operationId: existingOperationId,
+                canProceed: false,
+                reason: "Actor is not authorized for this checkpoint",
+              };
+            }
+
+            if (existing.status === CheckpointStatus.COMPLETED) {
+              this.duplicatesPrevented++;
+              this.logger.debug(
+                `Duplicate operation prevented: ${operationType} with key ${idempotencyKey}`,
+              );
+              return {
+                operationId: existingOperationId,
+                canProceed: false,
+                previousResult: existing.response,
+                reason: "Operation already completed",
+              };
+            }
+
+            if (existing.status === CheckpointStatus.IN_PROGRESS) {
+              const leaseActive =
+                !!existing.leaseExpiresAt &&
+                existing.leaseExpiresAt.getTime() > now.getTime();
+              if (leaseActive) {
+                this.duplicatesPrevented++;
+                return {
+                  operationId: existingOperationId,
+                  canProceed: false,
+                  reason: "Operation already in progress",
+                };
+              }
+
+              if (existing.retryCount >= existing.maxRetries) {
+                this.logger.warn(
+                  `Max retries exceeded for operation ${existingOperationId}`,
+                );
+                return {
+                  operationId: existingOperationId,
+                  canProceed: false,
+                  reason: "Max retries exceeded",
+                };
+              }
+
+              const updated: CheckpointMetadata = {
+                ...existing,
+                retryCount: existing.retryCount + 1,
+                updatedAt: now,
+                error: undefined,
+                leaseExpiresAt: new Date(now.getTime() + leaseMs),
+              };
+              await this.persist(updated);
+              this.checkpoints.set(existingOperationId, updated);
+              this.logger.log(
+                `Retrying expired operation ${existingOperationId} (attempt ${updated.retryCount}/${updated.maxRetries})`,
+              );
+              return {
+                operationId: existingOperationId,
+                canProceed: true,
+              };
+            }
+
+            if (existing.status === CheckpointStatus.ROLLED_BACK) {
+              this.duplicatesPrevented++;
+              return {
+                operationId: existingOperationId,
+                canProceed: false,
+                reason: "Operation was rolled back; use a new idempotency key",
+              };
+            }
+
+            // PENDING or FAILED: retry until maxRetries is reached.
+            if (existing.retryCount >= existing.maxRetries) {
+              return {
+                operationId: existingOperationId,
+                canProceed: false,
+                reason:
+                  existing.status === CheckpointStatus.FAILED
+                    ? "Max retries exceeded after failure"
+                    : "Max retries exceeded",
+              };
+            }
+
+            const updated: CheckpointMetadata = {
+              ...existing,
+              retryCount: existing.retryCount + 1,
+              status: CheckpointStatus.IN_PROGRESS,
+              updatedAt: now,
+              error: undefined,
+              leaseExpiresAt: new Date(now.getTime() + leaseMs),
+            };
+            await this.persist(updated);
+            this.checkpoints.set(existingOperationId, updated);
+            this.logger.log(
+              `Retrying ${existing.status} operation ${existingOperationId} (attempt ${updated.retryCount}/${updated.maxRetries})`,
+            );
+            return {
+              operationId: existingOperationId,
+              canProceed: true,
+            };
+          }
+        }
+      }
+
+      // Create new checkpoint
+      const operationId = uuidv4();
+      const ttl = options.ttlMs ?? this.defaultTTL;
+      const checkpoint: CheckpointMetadata = {
+        operationId,
+        operationType,
+        idempotencyKey,
+        parentOperationId: options.parentOperationId,
+        correlationId: options.correlationId,
+        actorId: options.actorId,
+        retryCount: 0,
+        maxRetries: options.maxRetries ?? 3,
+        createdAt: now,
+        updatedAt: now,
+        status: CheckpointStatus.IN_PROGRESS,
+        context,
+        request: options.request,
+        expiresAt: new Date(now.getTime() + ttl),
+        leaseExpiresAt: new Date(now.getTime() + leaseMs),
+      };
+
+      await this.persist(checkpoint);
+      this.checkpoints.set(operationId, checkpoint);
+      this.idempotencyCache.set(idempotencyKey, operationId);
+
+      this.logger.log(
+        `Checkpoint created: ${operationId} for ${operationType} (key: ${idempotencyKey})`,
+      );
+
+      return {
+        operationId,
+        canProceed: true,
+      };
+    });
   }
 
   /**
@@ -209,20 +292,47 @@ export class CheckpointService {
   async completeCheckpoint(
     operationId: string,
     response?: any,
+    actorId?: string,
   ): Promise<void> {
-    const checkpoint = this.checkpoints.get(operationId);
+    await this.runExclusive(async () => {
+      await this.ensureLoaded();
+      const checkpoint = this.checkpoints.get(operationId);
 
-    if (!checkpoint) {
-      this.logger.warn(`Cannot complete checkpoint: ${operationId} not found`);
-      return;
-    }
+      if (!checkpoint) {
+        this.logger.warn(
+          `Cannot complete checkpoint: ${operationId} not found`,
+        );
+        return;
+      }
 
-    checkpoint.status = CheckpointStatus.COMPLETED;
-    checkpoint.response = response;
-    checkpoint.completedAt = new Date();
-    checkpoint.updatedAt = new Date();
+      this.assertActor(checkpoint, actorId);
 
-    this.logger.log(`Checkpoint completed: ${operationId}`);
+      if (checkpoint.status === CheckpointStatus.COMPLETED) {
+        this.logger.debug(`Checkpoint already completed: ${operationId}`);
+        return;
+      }
+
+      if (checkpoint.status === CheckpointStatus.ROLLED_BACK) {
+        throw new ConflictException(
+          `Cannot complete rolled back checkpoint ${operationId}`,
+        );
+      }
+
+      const now = new Date();
+      const updated: CheckpointMetadata = {
+        ...checkpoint,
+        status: CheckpointStatus.COMPLETED,
+        response,
+        completedAt: now,
+        updatedAt: now,
+        error: undefined,
+        leaseExpiresAt: undefined,
+      };
+      await this.persist(updated);
+      this.checkpoints.set(operationId, updated);
+
+      this.logger.log(`Checkpoint completed: ${operationId}`);
+    });
   }
 
   /**
@@ -231,55 +341,126 @@ export class CheckpointService {
   async failCheckpoint(
     operationId: string,
     error: Error | string,
+    actorId?: string,
   ): Promise<void> {
-    const checkpoint = this.checkpoints.get(operationId);
+    await this.runExclusive(async () => {
+      await this.ensureLoaded();
+      const checkpoint = this.checkpoints.get(operationId);
 
-    if (!checkpoint) {
-      this.logger.warn(`Cannot fail checkpoint: ${operationId} not found`);
-      return;
-    }
+      if (!checkpoint) {
+        this.logger.warn(`Cannot fail checkpoint: ${operationId} not found`);
+        return;
+      }
 
-    checkpoint.status = CheckpointStatus.FAILED;
-    checkpoint.error = error instanceof Error ? error.message : error;
-    checkpoint.updatedAt = new Date();
+      this.assertActor(checkpoint, actorId);
 
-    this.logger.error(
-      `Checkpoint failed: ${operationId} - ${checkpoint.error}`,
-    );
+      if (
+        checkpoint.status === CheckpointStatus.COMPLETED ||
+        checkpoint.status === CheckpointStatus.ROLLED_BACK
+      ) {
+        throw new ConflictException(
+          `Cannot fail ${checkpoint.status} checkpoint ${operationId}`,
+        );
+      }
+
+      const now = new Date();
+      const updated: CheckpointMetadata = {
+        ...checkpoint,
+        status: CheckpointStatus.FAILED,
+        error: error instanceof Error ? error.message : error,
+        updatedAt: now,
+        leaseExpiresAt: undefined,
+      };
+      await this.persist(updated);
+      this.checkpoints.set(operationId, updated);
+
+      this.logger.error(`Checkpoint failed: ${operationId} - ${updated.error}`);
+    });
   }
 
   /**
    * Rollback a checkpoint and execute compensating action.
+   * Repeated rollbacks are idempotent and do not re-run compensation.
    */
   async rollbackCheckpoint(
     operationId: string,
     compensatingFn?: () => Promise<void>,
+    actorId?: string,
   ): Promise<void> {
-    const checkpoint = this.checkpoints.get(operationId);
+    await this.runExclusive(async () => {
+      await this.ensureLoaded();
+      const checkpoint = this.checkpoints.get(operationId);
 
-    if (!checkpoint) {
-      this.logger.warn(`Cannot rollback checkpoint: ${operationId} not found`);
-      return;
-    }
-
-    // Execute compensating action if provided
-    if (compensatingFn) {
-      try {
-        await compensatingFn();
-        this.logger.log(`Compensating action executed for ${operationId}`);
-      } catch (error) {
-        this.logger.error(
-          `Compensating action failed for ${operationId}: ${error instanceof Error ? error.message : String(error)}`,
+      if (!checkpoint) {
+        this.logger.warn(
+          `Cannot rollback checkpoint: ${operationId} not found`,
         );
-        throw error;
+        return;
       }
-    }
 
-    checkpoint.status = CheckpointStatus.ROLLED_BACK;
-    checkpoint.rolledBackAt = new Date();
-    checkpoint.updatedAt = new Date();
+      this.assertActor(checkpoint, actorId);
 
-    this.logger.log(`Checkpoint rolled back: ${operationId}`);
+      if (checkpoint.status === CheckpointStatus.ROLLED_BACK) {
+        this.logger.debug(`Checkpoint already rolled back: ${operationId}`);
+        return;
+      }
+
+      if (compensatingFn) {
+        try {
+          await compensatingFn();
+          this.logger.log(`Compensating action executed for ${operationId}`);
+        } catch (error) {
+          this.logger.error(
+            `Compensating action failed for ${operationId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          throw error;
+        }
+      }
+
+      const now = new Date();
+      const updated: CheckpointMetadata = {
+        ...checkpoint,
+        status: CheckpointStatus.ROLLED_BACK,
+        rolledBackAt: now,
+        rolledBackBy: actorId,
+        updatedAt: now,
+        leaseExpiresAt: undefined,
+      };
+      await this.persist(updated);
+      this.checkpoints.set(operationId, updated);
+
+      this.logger.log(`Checkpoint rolled back: ${operationId}`);
+    });
+  }
+
+  /**
+   * Extend the lease of an in-progress checkpoint to prevent concurrent
+   * duplicate execution while the external side effect is still running.
+   */
+  async heartbeatCheckpoint(
+    operationId: string,
+    actorId?: string,
+    leaseMs?: number,
+  ): Promise<boolean> {
+    return this.runExclusive(async () => {
+      await this.ensureLoaded();
+      const checkpoint = this.checkpoints.get(operationId);
+      if (!checkpoint) return false;
+      this.assertActor(checkpoint, actorId);
+      if (checkpoint.status !== CheckpointStatus.IN_PROGRESS) return false;
+
+      const now = new Date();
+      const updated: CheckpointMetadata = {
+        ...checkpoint,
+        updatedAt: now,
+        leaseExpiresAt: new Date(
+          now.getTime() + (leaseMs ?? this.defaultLeaseMs),
+        ),
+      };
+      await this.persist(updated);
+      this.checkpoints.set(operationId, updated);
+      return true;
+    });
   }
 
   /**
@@ -339,38 +520,68 @@ export class CheckpointService {
    * Returns checkpoints that were in progress and may need retry or rollback.
    */
   async recoverCheckpoints(): Promise<CheckpointMetadata[]> {
+    await this.ensureLoaded();
     const incomplete = this.listCheckpoints({
       status: CheckpointStatus.IN_PROGRESS,
     });
 
-    this.logger.log(`Found ${incomplete.length} incomplete checkpoints to recover`);
+    this.logger.log(
+      `Found ${incomplete.length} incomplete checkpoints to recover`,
+    );
 
     return incomplete;
   }
 
   /**
-   * Clean up expired checkpoints.
+   * Clean up expired checkpoints. Active (pending/in-progress) checkpoints are
+   * retained even if their TTL elapsed, because deleting them would erase
+   * evidence of an external side effect that may still need reconciliation.
    */
   async cleanupExpiredCheckpoints(): Promise<number> {
-    const now = new Date();
-    let cleaned = 0;
+    return this.runExclusive(async () => {
+      await this.ensureLoaded();
+      const now = new Date();
+      let cleaned = 0;
 
-    for (const [operationId, checkpoint] of this.checkpoints.entries()) {
-      if (checkpoint.expiresAt && checkpoint.expiresAt < now) {
-        // Remove from idempotency cache
-        this.idempotencyCache.delete(checkpoint.idempotencyKey);
-        
-        // Remove checkpoint
+      for (const [operationId, checkpoint] of Array.from(
+        this.checkpoints.entries(),
+      )) {
+        if (
+          !checkpoint.expiresAt ||
+          checkpoint.expiresAt.getTime() >= now.getTime()
+        ) {
+          continue;
+        }
+        if (
+          checkpoint.status === CheckpointStatus.IN_PROGRESS ||
+          checkpoint.status === CheckpointStatus.PENDING
+        ) {
+          continue;
+        }
+
+        if (this.store) {
+          try {
+            await this.store.delete(operationId);
+          } catch (error) {
+            throw new CheckpointPersistenceError(operationId, error);
+          }
+        }
+
+        if (
+          this.idempotencyCache.get(checkpoint.idempotencyKey) === operationId
+        ) {
+          this.idempotencyCache.delete(checkpoint.idempotencyKey);
+        }
         this.checkpoints.delete(operationId);
         cleaned++;
       }
-    }
 
-    if (cleaned > 0) {
-      this.logger.log(`Cleaned up ${cleaned} expired checkpoints`);
-    }
+      if (cleaned > 0) {
+        this.logger.log(`Cleaned up ${cleaned} expired checkpoints`);
+      }
 
-    return cleaned;
+      return cleaned;
+    });
   }
 
   /**
@@ -421,6 +632,9 @@ export class CheckpointService {
       maxRetries?: number;
       rollbackFn?: () => Promise<void>;
       correlationId?: string;
+      actorId?: string;
+      leaseMs?: number;
+      ttlMs?: number;
     } = {},
   ): Promise<T> {
     // Create checkpoint
@@ -431,6 +645,9 @@ export class CheckpointService {
       {
         maxRetries: options.maxRetries,
         correlationId: options.correlationId,
+        actorId: options.actorId,
+        leaseMs: options.leaseMs,
+        ttlMs: options.ttlMs,
       },
     );
 
@@ -439,7 +656,7 @@ export class CheckpointService {
       if (guard.previousResult !== undefined) {
         return guard.previousResult as T;
       }
-      throw new Error(guard.reason ?? 'Operation cannot proceed');
+      throw new Error(guard.reason ?? "Operation cannot proceed");
     }
 
     try {
@@ -447,20 +664,33 @@ export class CheckpointService {
       const result = await operation();
 
       // Mark as completed
-      await this.completeCheckpoint(guard.operationId, result);
+      await this.completeCheckpoint(guard.operationId, result, options.actorId);
 
       return result;
     } catch (error) {
       // Mark as failed
-      await this.failCheckpoint(
-        guard.operationId,
-        error instanceof Error ? error : String(error),
-      );
+      try {
+        await this.failCheckpoint(
+          guard.operationId,
+          error instanceof Error ? error : String(error),
+          options.actorId,
+        );
+      } catch (failError) {
+        this.logger.error(
+          `Failed to record failure for ${guard.operationId}: ${
+            failError instanceof Error ? failError.message : String(failError)
+          }`,
+        );
+      }
 
       // Attempt rollback if provided
       if (options.rollbackFn) {
         try {
-          await this.rollbackCheckpoint(guard.operationId, options.rollbackFn);
+          await this.rollbackCheckpoint(
+            guard.operationId,
+            options.rollbackFn,
+            options.actorId,
+          );
         } catch (rollbackError) {
           this.logger.error(
             `Rollback failed for ${guard.operationId}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
@@ -470,5 +700,63 @@ export class CheckpointService {
 
       throw error;
     }
+  }
+
+  private assertActor(checkpoint: CheckpointMetadata, actorId?: string): void {
+    if (!checkpoint.actorId) return;
+    if (!actorId || actorId !== checkpoint.actorId) {
+      throw new ForbiddenException(
+        `Actor is not authorized to mutate checkpoint ${checkpoint.operationId}`,
+      );
+    }
+  }
+
+  private async persist(checkpoint: CheckpointMetadata): Promise<void> {
+    if (!this.store) return;
+    try {
+      await this.store.save(checkpoint);
+    } catch (error) {
+      throw new CheckpointPersistenceError(checkpoint.operationId, error);
+    }
+  }
+
+  private async ensureLoaded(): Promise<void> {
+    if (this.loaded || !this.store) {
+      this.loaded = true;
+      return;
+    }
+    if (!this.loading) {
+      this.loading = (async () => {
+        const loaded = await this.store!.loadAll();
+        for (const checkpoint of loaded) {
+          this.checkpoints.set(checkpoint.operationId, checkpoint);
+          const existingId = this.idempotencyCache.get(
+            checkpoint.idempotencyKey,
+          );
+          const existing = existingId
+            ? this.checkpoints.get(existingId)
+            : undefined;
+          if (!existing || checkpoint.updatedAt > existing.updatedAt) {
+            this.idempotencyCache.set(
+              checkpoint.idempotencyKey,
+              checkpoint.operationId,
+            );
+          }
+        }
+        this.loaded = true;
+      })().finally(() => {
+        this.loading = undefined;
+      });
+    }
+    await this.loading;
+  }
+
+  private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.mutationTail.then(fn, fn);
+    this.mutationTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 }

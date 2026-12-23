@@ -41,6 +41,41 @@ export class EnvironmentVariables {
   @IsString()
   DB_DATABASE?: string;
 
+  /** TypeORM query logging toggle: "true", "false", "all", or comma-separated levels (e.g. "error,warn"). */
+  @IsOptional()
+  @IsString()
+  TYPEORM_LOGGING?: string;
+
+  /** Dev-only schema synchronization opt-in; always ignored in production. */
+  @IsOptional()
+  @IsString()
+  DB_SYNCHRONIZE?: string;
+
+  /** Automatically run pending TypeORM migrations on boot when set to "true". */
+  @IsOptional()
+  @IsString()
+  DB_MIGRATIONS_RUN?: string;
+
+  /** Override PostgreSQL TLS enablement ("true" | "false"). Defaults to true in production. */
+  @IsOptional()
+  @IsString()
+  DATABASE_SSL?: string;
+
+  /** Set to "false" only when a managed Postgres provider requires skipping cert verification. */
+  @IsOptional()
+  @IsString()
+  DATABASE_SSL_REJECT_UNAUTHORIZED?: string;
+
+  /** Inline PEM CA certificate bundle (supports literal \n escapes) for Postgres TLS verification. */
+  @IsOptional()
+  @IsString()
+  DATABASE_SSL_CA?: string;
+
+  /** Path to a PEM CA certificate bundle file for Postgres TLS verification. */
+  @IsOptional()
+  @IsString()
+  DATABASE_SSL_CA_PATH?: string;
+
   @IsString()
   @IsNotEmpty()
   JWT_SECRET: string;
@@ -662,18 +697,18 @@ export class EnvironmentVariables {
   @IsString()
   AZURE_STORAGE_CONTAINER?: string;
 
-  /** Redis host for webhook Bull queue (falls back to REDIS_HOST). */
+  /** Redis host for webhook BullMQ queue (falls back to REDIS_HOST). */
   @IsOptional()
   @IsString()
   REDIS_HOST?: string;
 
-  /** Redis port for webhook Bull queue (falls back to 6379). */
+  /** Redis port for webhook BullMQ queue (falls back to 6379). */
   @IsOptional()
   @IsNumber()
   @Transform(({ value }) => parseInt(value, 10) || 6379)
   REDIS_PORT?: number;
 
-  /** Redis password for webhook Bull queue. */
+  /** Redis password for webhook BullMQ queue. */
   @IsOptional()
   @IsString()
   REDIS_PASSWORD?: string;

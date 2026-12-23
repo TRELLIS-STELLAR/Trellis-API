@@ -1,6 +1,6 @@
 import { forwardRef, Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
-import { BullModule } from "@nestjs/bull";
+import { BullModule } from "@nestjs/bullmq";
 
 // Modules
 import { AlertsModule } from "src/growth/alerts/alerts.module";
@@ -10,12 +10,14 @@ import { AuditModule } from "src/infrastructure/audit/audit.module";
 // Entities
 import { Portfolio } from "./entities/portfolio.entity";
 import { PortfolioAsset } from "./entities/portfolio-asset.entity";
+import { TargetAllocationVersion } from "./entities/target-allocation.entity";
 import { Transaction } from "./entities/transaction.entity";
 import { RiskProfile } from "./entities/risk-profile.entity";
 import { OptimizationHistory } from "./entities/optimization-history.entity";
 import { RebalancingEvent } from "./entities/rebalancing-event.entity";
 import { PerformanceMetric } from "./entities/performance-metric.entity";
 import { BacktestResult } from "./entities/backtest-result.entity";
+import { TargetAllocationVersion } from "./entities/target-allocation.entity";
 
 // Services
 import { PortfolioService } from "./services/portfolio.service";
@@ -39,11 +41,13 @@ import { PortfolioOwnerGuard } from "./guards/portfolio-owner.guard";
     TypeOrmModule.forFeature([
       Portfolio,
       PortfolioAsset,
+      TargetAllocationVersion,
       Transaction,
       RiskProfile,
       OptimizationHistory,
       RebalancingEvent,
       PerformanceMetric,
+      TargetAllocationVersion,
       BacktestResult,
     ]),
     BullModule.registerQueue(

@@ -32,6 +32,8 @@ export interface StatusListSortOptions {
 }
 
 export interface EventListSortOptions {
+  statusPriority?: Record<string, number>;
+  prioritizeByStatus?: boolean;
   timestampOrder?: SortOrder;
   sequenceOrder?: SortOrder;
   tieBreakerOrder?: SortOrder;
@@ -90,6 +92,22 @@ const DEFAULT_ALLOWED_ROLES = ["ADMIN", "OPERATOR", "AUDITOR", "USER"];
 
 const DEFAULT_SLEEP = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function normalizeStatusKey(status: unknown): string {
+  return String(status ?? "")
+    .trim()
+    .toUpperCase();
+}
+
+function normalizePriorityMap(
+  priorityMap: Record<string, number>,
+): Record<string, number> {
+  const normalized: Record<string, number> = {};
+  for (const [key, value] of Object.entries(priorityMap)) {
+    normalized[normalizeStatusKey(key)] = value;
+  }
+  return normalized;
+}
 
 function compareStrings(a: string, b: string, order: SortOrder): number {
   if (a === b) return 0;
@@ -190,7 +208,9 @@ export function sortStatusList<T extends StatusListItem>(
   items: readonly T[],
   options: StatusListSortOptions = {},
 ): T[] {
-  const priorityMap = options.statusPriority ?? DEFAULT_STATUS_LIST_PRIORITY;
+  const priorityMap = normalizePriorityMap(
+    options.statusPriority ?? DEFAULT_STATUS_LIST_PRIORITY,
+  );
   const timestampOrder = options.timestampOrder ?? "DESC";
   const tieBreakerOrder = options.tieBreakerOrder ?? "ASC";
   const rejectInvalid = options.rejectInvalidTimestamps !== false;
@@ -198,12 +218,20 @@ export function sortStatusList<T extends StatusListItem>(
 
   validateIds([...items], rejectDuplicates);
 
-  const normalized = items.map((item) => ({
-    item,
-    priority: priorityMap[String(item.status).toUpperCase()] ?? 999,
-    severity: item.severity ?? Number.POSITIVE_INFINITY,
-    timestampMs: parseTimestampMs(item.updatedAt, item.id, rejectInvalid),
-  }));
+  const normalized = items.map((item) => {
+    const statusKey = normalizeStatusKey(item.status);
+    const rawSeverity = item.severity;
+    const severity =
+      typeof rawSeverity === "number" && Number.isFinite(rawSeverity)
+        ? rawSeverity
+        : Number.POSITIVE_INFINITY;
+    return {
+      item,
+      priority: priorityMap[statusKey] ?? 999,
+      severity,
+      timestampMs: parseTimestampMs(item.updatedAt, item.id, rejectInvalid),
+    };
+  });
 
   normalized.sort((a, b) => {
     if (a.priority !== b.priority) {
@@ -235,6 +263,12 @@ export function sortEventList<T extends EventListItem>(
   events: readonly T[],
   options: EventListSortOptions = {},
 ): T[] {
+  const prioritizeByStatus = options.prioritizeByStatus === true;
+  const priorityMap = prioritizeByStatus
+    ? normalizePriorityMap(
+        options.statusPriority ?? DEFAULT_STATUS_LIST_PRIORITY,
+      )
+    : undefined;
   const timestampOrder = options.timestampOrder ?? "DESC";
   const sequenceOrder = options.sequenceOrder ?? timestampOrder;
   const tieBreakerOrder = options.tieBreakerOrder ?? "ASC";
@@ -245,11 +279,21 @@ export function sortEventList<T extends EventListItem>(
 
   const normalized = events.map((event) => ({
     event,
+    statusPriority: priorityMap
+      ? (priorityMap[normalizeStatusKey(event.status)] ?? 999)
+      : 0,
     timestampMs: parseTimestampMs(event.timestamp, event.id, rejectInvalid),
-    sequence: event.sequence,
+    sequence:
+      typeof event.sequence === "number" && Number.isFinite(event.sequence)
+        ? event.sequence
+        : undefined,
   }));
 
   normalized.sort((a, b) => {
+    if (prioritizeByStatus && a.statusPriority !== b.statusPriority) {
+      return a.statusPriority - b.statusPriority;
+    }
+
     if (a.timestampMs !== b.timestampMs) {
       return timestampOrder === "ASC"
         ? a.timestampMs - b.timestampMs
@@ -277,6 +321,54 @@ export function sortEventList<T extends EventListItem>(
   return normalized.map((entry) => entry.event);
 }
 
+async function executeFetchAndSort<T, TOptions>(
+  fetcher: (attempt: number) => Promise<T[]>,
+  sorter: (items: readonly T[], sortOptions?: TOptions) => T[],
+  fallbackMessage: string,
+  options: FetchAndSortOptions<TOptions> = {},
+): Promise<FetchAndSortResult<T>> {
+  authorizeListActor(options);
+
+  const maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? 3));
+  const sleep = options.sleep ?? DEFAULT_SLEEP;
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const raw = await fetcher(attempt);
+      if (!Array.isArray(raw)) {
+        throw new DeterministicSortValidationError(
+          "Fetcher must resolve to an array of list items",
+        );
+      }
+      const sorted = sorter(raw, options.sortOptions);
+      return { items: sorted, attempts: attempt, total: sorted.length };
+    } catch (err) {
+      lastError = err;
+      if (
+        err instanceof DeterministicSortValidationError ||
+        err instanceof UnauthorizedListSortError ||
+        (typeof err === "object" &&
+          err !== null &&
+          (err as { retryable?: boolean }).retryable === false)
+      ) {
+        throw err;
+      }
+      if (attempt < maxAttempts) {
+        const delayMs =
+          options.backoffMs !== undefined
+            ? options.backoffMs
+            : 100 * 2 ** (attempt - 1);
+        await sleep(delayMs);
+      }
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(String(lastError ?? fallbackMessage));
+}
+
 /**
  * Authorized, retry-capable vertical slice for fetching and deterministically
  * sorting status or event lists.
@@ -285,80 +377,22 @@ export async function fetchAndSortStatusList<T extends StatusListItem>(
   fetcher: (attempt: number) => Promise<T[]>,
   options: FetchAndSortOptions<StatusListSortOptions> = {},
 ): Promise<FetchAndSortResult<T>> {
-  authorizeListActor(options);
-
-  const maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? 3));
-  const sleep = options.sleep ?? DEFAULT_SLEEP;
-  let lastError: unknown;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      const raw = await fetcher(attempt);
-      const sorted = sortStatusList(raw, options.sortOptions);
-      return { items: sorted, attempts: attempt, total: sorted.length };
-    } catch (err) {
-      lastError = err;
-      if (
-        err instanceof DeterministicSortValidationError ||
-        err instanceof UnauthorizedListSortError ||
-        (typeof err === "object" &&
-          err !== null &&
-          (err as { retryable?: boolean }).retryable === false)
-      ) {
-        throw err;
-      }
-      if (attempt < maxAttempts) {
-        const delayMs =
-          options.backoffMs !== undefined
-            ? options.backoffMs
-            : 100 * 2 ** (attempt - 1);
-        await sleep(delayMs);
-      }
-    }
-  }
-
-  throw lastError instanceof Error
-    ? lastError
-    : new Error(String(lastError ?? "Failed to fetch status list"));
+  return executeFetchAndSort(
+    fetcher,
+    sortStatusList,
+    "Failed to fetch status list",
+    options,
+  );
 }
 
 export async function fetchAndSortEventList<T extends EventListItem>(
   fetcher: (attempt: number) => Promise<T[]>,
   options: FetchAndSortOptions<EventListSortOptions> = {},
 ): Promise<FetchAndSortResult<T>> {
-  authorizeListActor(options);
-
-  const maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? 3));
-  const sleep = options.sleep ?? DEFAULT_SLEEP;
-  let lastError: unknown;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      const raw = await fetcher(attempt);
-      const sorted = sortEventList(raw, options.sortOptions);
-      return { items: sorted, attempts: attempt, total: sorted.length };
-    } catch (err) {
-      lastError = err;
-      if (
-        err instanceof DeterministicSortValidationError ||
-        err instanceof UnauthorizedListSortError ||
-        (typeof err === "object" &&
-          err !== null &&
-          (err as { retryable?: boolean }).retryable === false)
-      ) {
-        throw err;
-      }
-      if (attempt < maxAttempts) {
-        const delayMs =
-          options.backoffMs !== undefined
-            ? options.backoffMs
-            : 100 * 2 ** (attempt - 1);
-        await sleep(delayMs);
-      }
-    }
-  }
-
-  throw lastError instanceof Error
-    ? lastError
-    : new Error(String(lastError ?? "Failed to fetch event list"));
+  return executeFetchAndSort(
+    fetcher,
+    sortEventList,
+    "Failed to fetch event list",
+    options,
+  );
 }

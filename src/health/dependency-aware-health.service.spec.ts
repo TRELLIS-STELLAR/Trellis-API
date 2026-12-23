@@ -16,8 +16,7 @@ import {
   DependencyConfig,
 } from "./dependency-aware-health.service";
 
-// Quarantined under #660: pre-existing health latency metric assertion mismatch on main
-describe.skip("DependencyAwareHealthService", () => {
+describe("DependencyAwareHealthService", () => {
   let service: DependencyAwareHealthService;
 
   beforeEach(async () => {
@@ -258,10 +257,7 @@ describe.skip("DependencyAwareHealthService", () => {
         timeout: 100,
         retryAttempts: 0,
         circuitBreakerThreshold: 3,
-        healthCheckFn: async () => {
-          await new Promise((resolve) => setTimeout(resolve, 500));
-          return { status: DependencyStatus.HEALTHY };
-        },
+        healthCheckFn: () => new Promise(() => undefined),
       });
 
       const health = await service.checkDependency("slow-service");
@@ -604,6 +600,52 @@ describe.skip("DependencyAwareHealthService", () => {
   });
 
   describe("Edge cases", () => {
+    it("clears the timeout timer when a check completes successfully", async () => {
+      jest.useFakeTimers();
+      try {
+        service.registerDependency({
+          name: "fast-service",
+          type: DependencyType.CACHE,
+          criticality: Criticality.OPTIONAL,
+          timeout: 5000,
+          retryAttempts: 0,
+          circuitBreakerThreshold: 3,
+          healthCheckFn: async () => ({ status: DependencyStatus.HEALTHY }),
+        });
+
+        const health = await service.checkDependency("fast-service");
+
+        expect(health?.status).toBe(DependencyStatus.HEALTHY);
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("clears the timeout timer when a check times out", async () => {
+      jest.useFakeTimers();
+      try {
+        service.registerDependency({
+          name: "hanging-service",
+          type: DependencyType.CACHE,
+          criticality: Criticality.OPTIONAL,
+          timeout: 100,
+          retryAttempts: 0,
+          circuitBreakerThreshold: 3,
+          healthCheckFn: () => new Promise(() => undefined),
+        });
+
+        const pending = service.checkDependency("hanging-service");
+        await jest.advanceTimersByTimeAsync(100);
+        const health = await pending;
+
+        expect(health?.status).toBe(DependencyStatus.UNHEALTHY);
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it("handles check for non-existent dependency", async () => {
       const health = await service.checkDependency("nonexistent");
       expect(health).toBeNull();
@@ -635,6 +677,257 @@ describe.skip("DependencyAwareHealthService", () => {
 
       expect(health?.status).toBe(DependencyStatus.DEGRADED);
       expect(health?.message).toBe("High latency detected");
+    });
+  });
+
+  describe("Issue #609 regression coverage", () => {
+    it("retries and recovers when a check resolves UNHEALTHY then healthy", async () => {
+      let attempts = 0;
+      service.registerDependency({
+        name: "resolved-unhealthy",
+        type: DependencyType.EXTERNAL_API,
+        criticality: Criticality.OPTIONAL,
+        timeout: 1000,
+        retryAttempts: 1,
+        circuitBreakerThreshold: 5,
+        healthCheckFn: async () => {
+          attempts++;
+          return attempts === 1
+            ? {
+                status: DependencyStatus.UNHEALTHY,
+                message: "upstream unavailable",
+              }
+            : { status: DependencyStatus.HEALTHY, responseTime: 12 };
+        },
+      });
+
+      const health = await service.checkDependency("resolved-unhealthy");
+
+      expect(attempts).toBe(2);
+      expect(health?.status).toBe(DependencyStatus.HEALTHY);
+      expect(health?.consecutiveFailures).toBe(0);
+      expect(health?.recoveryGuidance).toBeUndefined();
+    });
+
+    it("opens the circuit breaker on resolved UNHEALTHY results", async () => {
+      let calls = 0;
+      service.registerDependency({
+        name: "unhealthy-result",
+        type: DependencyType.EXTERNAL_API,
+        criticality: Criticality.OPTIONAL,
+        timeout: 1000,
+        retryAttempts: 0,
+        circuitBreakerThreshold: 2,
+        healthCheckFn: async () => {
+          calls++;
+          return {
+            status: DependencyStatus.UNHEALTHY,
+            message: "reported unhealthy",
+          };
+        },
+      });
+
+      await service.checkDependency("unhealthy-result");
+      await service.checkDependency("unhealthy-result");
+      calls = 0;
+      const third = await service.checkDependency("unhealthy-result");
+
+      expect(calls).toBe(0);
+      expect(third?.status).toBe(DependencyStatus.UNHEALTHY);
+      expect(third?.circuitBreakerOpen).toBe(true);
+      expect(third?.message).toBe("Circuit breaker open");
+    });
+
+    it("clears recovery guidance once the dependency recovers", async () => {
+      let healthy = false;
+      service.registerDependency({
+        name: "recovering-db",
+        type: DependencyType.DATABASE,
+        criticality: Criticality.CRITICAL,
+        timeout: 1000,
+        retryAttempts: 0,
+        circuitBreakerThreshold: 5,
+        healthCheckFn: async () =>
+          healthy
+            ? { status: DependencyStatus.HEALTHY }
+            : { status: DependencyStatus.UNHEALTHY, message: "db down" },
+      });
+
+      const failed = await service.checkDependency("recovering-db");
+      expect(failed?.recoveryGuidance).toContain("database");
+      expect(failed?.consecutiveFailures).toBe(1);
+
+      healthy = true;
+      const recovered = await service.checkDependency("recovering-db");
+      expect(recovered?.status).toBe(DependencyStatus.HEALTHY);
+      expect(recovered?.consecutiveFailures).toBe(0);
+      expect(recovered?.recoveryGuidance).toBeUndefined();
+    });
+
+    it("returns a sanitized public view without raw error messages or guidance", async () => {
+      service.registerDependency({
+        name: "db",
+        type: DependencyType.DATABASE,
+        criticality: Criticality.CRITICAL,
+        timeout: 1000,
+        retryAttempts: 0,
+        circuitBreakerThreshold: 5,
+        healthCheckFn: async () => ({
+          status: DependencyStatus.UNHEALTHY,
+          message: "connect failed postgres://admin:super-secret@db",
+          responseTime: 999,
+        }),
+      });
+      service.registerDependency({
+        name: "cache",
+        type: DependencyType.CACHE,
+        criticality: Criticality.OPTIONAL,
+        timeout: 1000,
+        retryAttempts: 0,
+        circuitBreakerThreshold: 5,
+        healthCheckFn: async () => ({
+          status: DependencyStatus.UNHEALTHY,
+          message: "redis://:cache-secret@cache unreachable",
+        }),
+      });
+
+      const view = await service.getPublicHealthStatus();
+      const serialized = JSON.stringify(view);
+
+      expect(view.status).toBe(DependencyStatus.UNHEALTHY);
+      expect(view.criticalFailures).toEqual(["db"]);
+      expect(view.degradedDependencies).toEqual(["cache"]);
+      expect(view.checks.find((c) => c.name === "db")).not.toHaveProperty(
+        "message",
+      );
+      expect(view.checks.find((c) => c.name === "db")).not.toHaveProperty(
+        "recoveryGuidance",
+      );
+      expect(view.checks.find((c) => c.name === "db")).not.toHaveProperty(
+        "responseTime",
+      );
+      expect(serialized).not.toContain("super-secret");
+      expect(serialized).not.toContain("cache-secret");
+      expect(serialized).not.toContain("database connection");
+    });
+
+    it("detects message queue failures by dependency type, not name", async () => {
+      service.registerDependency({
+        name: "queue-alias",
+        type: DependencyType.MESSAGE_QUEUE,
+        criticality: Criticality.CRITICAL,
+        timeout: 1000,
+        retryAttempts: 0,
+        circuitBreakerThreshold: 5,
+        healthCheckFn: async () => ({
+          status: DependencyStatus.UNHEALTHY,
+          message: "queue down",
+        }),
+      });
+
+      const health = await service.getSystemHealth();
+      expect(health.canProcessBackgroundJobs).toBe(false);
+    });
+
+    it("does not let a non-queue dependency named message_queue block jobs", async () => {
+      service.registerDependency({
+        name: "message_queue",
+        type: DependencyType.CACHE,
+        criticality: Criticality.OPTIONAL,
+        timeout: 1000,
+        retryAttempts: 0,
+        circuitBreakerThreshold: 5,
+        healthCheckFn: async () => ({
+          status: DependencyStatus.UNHEALTHY,
+          message: "cache down",
+        }),
+      });
+      service.registerDependency({
+        name: "jobs",
+        type: DependencyType.MESSAGE_QUEUE,
+        criticality: Criticality.CRITICAL,
+        timeout: 1000,
+        retryAttempts: 0,
+        circuitBreakerThreshold: 5,
+        healthCheckFn: async () => ({ status: DependencyStatus.HEALTHY }),
+      });
+
+      const health = await service.getSystemHealth();
+      expect(health.overall).toBe(DependencyStatus.DEGRADED);
+      expect(health.canProcessBackgroundJobs).toBe(true);
+    });
+
+    it("deduplicates concurrent checks for the same dependency", async () => {
+      let calls = 0;
+      let resolveCheck: (() => void) | undefined;
+      service.registerDependency({
+        name: "slow-db",
+        type: DependencyType.DATABASE,
+        criticality: Criticality.CRITICAL,
+        timeout: 1000,
+        retryAttempts: 0,
+        circuitBreakerThreshold: 5,
+        healthCheckFn: () => {
+          calls++;
+          return new Promise((resolve) => {
+            resolveCheck = () =>
+              resolve({ status: DependencyStatus.HEALTHY, responseTime: 5 });
+          });
+        },
+      });
+
+      const first = service.checkDependency("slow-db");
+      const second = service.checkDependency("slow-db");
+      await new Promise((r) => setImmediate(r));
+      resolveCheck?.();
+      const [a, b] = await Promise.all([first, second]);
+
+      expect(calls).toBe(1);
+      expect(a?.status).toBe(DependencyStatus.HEALTHY);
+      expect(b?.status).toBe(DependencyStatus.HEALTHY);
+    });
+
+    it("returns defensive copies so callers cannot corrupt internal state", async () => {
+      service.registerDependency({
+        name: "db",
+        type: DependencyType.DATABASE,
+        criticality: Criticality.CRITICAL,
+        timeout: 1000,
+        retryAttempts: 0,
+        circuitBreakerThreshold: 5,
+        healthCheckFn: async () => ({
+          status: DependencyStatus.HEALTHY,
+          responseTime: 10,
+        }),
+      });
+
+      const state = await service.checkDependency("db");
+      state!.status = DependencyStatus.UNHEALTHY;
+      state!.consecutiveFailures = 99;
+
+      const listed = service.listDependencies();
+      listed[0].status = DependencyStatus.UNHEALTHY;
+
+      const stored = service.getDependencyState("db");
+      expect(stored?.status).toBe(DependencyStatus.HEALTHY);
+      expect(stored?.consecutiveFailures).toBe(0);
+    });
+
+    it("denies authorization when auth dependency returns UNKNOWN", async () => {
+      service.registerDependency({
+        name: "auth-service",
+        type: DependencyType.AUTH_SERVICE,
+        criticality: Criticality.CRITICAL,
+        timeout: 1000,
+        retryAttempts: 0,
+        circuitBreakerThreshold: 5,
+        healthCheckFn: async () => ({
+          status: DependencyStatus.UNKNOWN,
+          message: "cannot determine",
+        }),
+      });
+
+      expect(await service.canAuthorizeRequests()).toBe(false);
     });
   });
 });

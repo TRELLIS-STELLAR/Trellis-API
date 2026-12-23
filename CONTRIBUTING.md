@@ -106,6 +106,23 @@ npm run format:check
 npm run format
 ```
 
+### Database Migrations
+
+Generate a new TypeORM migration by passing the target path and PascalCase migration name after `--`:
+
+```bash
+# Generate a migration from entity changes (each call uses the name you pass)
+npm run migration:generate -- src/migrations/AddFooTable
+
+# Apply pending migrations
+npm run migration:run
+
+# Revert the last applied migration
+npm run migration:revert
+```
+
+TypeORM prefixes each generated file with a millisecond timestamp (for example, `src/migrations/<timestamp>-AddFooTable.ts`), so running `migration:generate` with distinct names produces distinctly named migration files.
+
 ### Sandbox Mode (no credentials required)
 
 If you are working on the payment or chain integration and do not want to

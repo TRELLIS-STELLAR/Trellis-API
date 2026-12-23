@@ -1,13 +1,14 @@
 import { Injectable, Logger, BadRequestException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
-import { InjectQueue } from "@nestjs/bull";
-import { Queue } from "bull";
+import { InjectQueue } from "@nestjs/bullmq";
+import { Queue } from "bullmq";
 import {
   RebalancingEvent,
   RebalanceTrigger,
   RebalanceStatus,
 } from "../entities/rebalancing-event.entity";
+import { TargetAllocationVersion } from "../entities/target-allocation.entity";
 import { Portfolio } from "../entities/portfolio.entity";
 import { PortfolioAsset } from "../entities/portfolio-asset.entity";
 import { PortfolioService } from "./portfolio.service";
@@ -28,7 +29,11 @@ export class RebalancingService {
     @InjectRepository(Portfolio)
     private portfolioRepository: Repository<Portfolio>,
     @InjectRepository(PortfolioAsset)
+    @InjectRepository(TargetAllocationVersion)
+    private targetAllocationVersionRepository: Repository<TargetAllocationVersion>,
     private portfolioAssetRepository: Repository<PortfolioAsset>,
+    @InjectRepository(TargetAllocationVersion)
+    private targetAllocationVersionRepository: Repository<TargetAllocationVersion>,
     private portfolioService: PortfolioService,
     private tradingService: TradingTransactionService,
     private auditLogService: AuditLogService,
@@ -244,7 +249,7 @@ export class RebalancingService {
   }
 
   /**
-   * Schedule rebalancing using Bull queue.
+   * Schedule rebalancing using BullMQ.
    */
   async scheduleRebalance(
     portfolioId: string,
@@ -442,6 +447,20 @@ export class RebalancingService {
   }
 
   /**
+   * Get target allocation history
+   */
+  async getTargetAllocationHistory(
+    portfolioId: string,
+    limit: number = 10,
+  ): Promise<TargetAllocationVersion[]> {
+    return this.targetAllocationVersionRepository.find({
+      where: { portfolioId },
+      order: { version: "DESC" },
+      take: limit,
+    });
+  }
+
+  /**
    * Calculate allocation drift
    */
   async calculateAllocationDrift(
@@ -493,6 +512,13 @@ export class RebalancingService {
     }
 
     return shouldRebalance;
+  }
+
+  getTargetAllocationHistory(portfolioId: string) {
+    return this.targetAllocationVersionRepository.find({
+      where: { portfolioId },
+      order: { version: "DESC" },
+    });
   }
 
   private frequencyToDays(

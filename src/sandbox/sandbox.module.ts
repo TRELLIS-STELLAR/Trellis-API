@@ -16,7 +16,7 @@ import { SandboxSnapshotService } from "src/sandbox/sandbox-snapshot.service";
  * while `SANDBOX_MODE=true` — see {@link SandboxProcessorRegistrar}.
  *
  * Imports `PaymentsModule` for the registry only (Config/Http/Discovery — no
- * TypeORM/Bull/Redis), mirroring how `PaymentsModule` is built to boot
+ * TypeORM/BullMQ/Redis), mirroring how `PaymentsModule` is built to boot
  * standalone in tests.
  */
 @Module({

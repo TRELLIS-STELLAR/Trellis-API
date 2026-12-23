@@ -178,6 +178,12 @@ export class DestinationAllowListService {
         "Destination URL is required",
       );
     }
+    if (/[\u0000-\u001f\u007f]/.test(input)) {
+      throw new DestinationNotAllowedError(
+        "DESTINATION_INVALID",
+        "Destination URL must not contain control characters",
+      );
+    }
     if (input.length > policy.maxLength) {
       throw new DestinationNotAllowedError(
         "DESTINATION_TOO_LONG",
@@ -185,11 +191,19 @@ export class DestinationAllowListService {
       );
     }
 
+    const trimmed = input.trim();
+    if (trimmed.includes("\\")) {
+      throw new DestinationNotAllowedError(
+        "DESTINATION_INVALID",
+        "Destination URL must not contain backslashes",
+      );
+    }
+
     let parsed: URL;
     try {
       // WHATWG parsing normalizes hostnames (case, IDN, and integer/hex/octal
       // IPv4 spellings such as http://2130706433/ → 127.0.0.1).
-      parsed = new URL(input.trim());
+      parsed = new URL(trimmed);
     } catch {
       throw new DestinationNotAllowedError(
         "DESTINATION_INVALID",
@@ -213,10 +227,10 @@ export class DestinationAllowListService {
     }
 
     const port = parsed.port ? Number(parsed.port) : DEFAULT_PORT[protocol];
-    if (!policy.ports.includes(port)) {
+    if (port === undefined || !policy.ports.includes(port)) {
       throw new DestinationNotAllowedError(
         "DESTINATION_PORT_NOT_ALLOWED",
-        `Port ${port} is not allowed; allowed: ${policy.ports.join(", ")}`,
+        `Port ${port ?? "(unspecified)"} is not allowed; allowed: ${policy.ports.join(", ")}`,
       );
     }
 
@@ -228,6 +242,12 @@ export class DestinationAllowListService {
       throw new DestinationNotAllowedError(
         "DESTINATION_INVALID",
         "Destination must include a host",
+      );
+    }
+    if (hostname.includes("%")) {
+      throw new DestinationNotAllowedError(
+        "DESTINATION_INVALID",
+        "Destination host must not include a zone identifier",
       );
     }
 

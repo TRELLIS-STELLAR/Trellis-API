@@ -175,6 +175,8 @@ Notes:
    - Nest CLI: `npx nest start` / `npx nest build`
    - Lint & format: `npm run lint` (check only) / `npm run lint:fix` (auto-fix) / `npm run format:check`
    - Tests: `npm run test` / `npm run test:watch`
+   - API docs: `npm run docs:generate` (exports `docs/openapi.json` via `openapi:export`) / `npm run docs:serve` (serves `docs/openapi.json` locally with Redoc); interactive Swagger UI is also served by the running app at `/api/docs` (enabled in development, opt-in via `SWAGGER_ENABLED=true` in production)
+   - Database migrations: `npm run migration:run` / `npm run migration:revert`
    - Simulate: `npm run simulate` (local replay & sandbox mode)
    - Security audit: `npm audit`
 
@@ -344,6 +346,9 @@ POST /api/v1/exports
 ## Configuration & deployment
 
 - Environment variables drive provider keys, DB endpoints, wallet signing keys, and feature flags.
+- **Database schema & migrations**: Runtime `synchronize` is disabled by default (`false`) and is unconditionally disabled in production (local dev opt-in via `DB_SYNCHRONIZE=true`; test environments sync unless `DB_SYNCHRONIZE=false`). Run `npm run migration:run` during deployment (or set `DB_MIGRATIONS_RUN=true`) to apply committed migrations from an empty database to the current schema.
+- **Database query logging**: TypeORM query logging is disabled by default (`TYPEORM_LOGGING` unset/`false`) so SQL statements and parameters (emails, wallet addresses, token hashes) are never emitted in production logs. Opt in explicitly with `TYPEORM_LOGGING=true`, `TYPEORM_LOGGING=all`, or comma-separated levels such as `TYPEORM_LOGGING=error,warn`.
+- **PostgreSQL TLS verification**: In production, Postgres TLS is enabled with `rejectUnauthorized: true` by default (shared between runtime and CLI via `src/config/typeorm.config.ts`). Supply a custom CA bundle with `DATABASE_SSL_CA` (inline PEM, `\n` escapes supported) or `DATABASE_SSL_CA_PATH` (path to PEM file). Only if your provider requires skipping certificate verification, opt out explicitly with `DATABASE_SSL_REJECT_UNAUTHORIZED=false` (or disable TLS with `DATABASE_SSL=false`).
 - Rate-limit tiers are configurable with `RATE_LIMIT_FREE_PER_MINUTE`, `RATE_LIMIT_PAID_PER_MINUTE`, and `RATE_LIMIT_ENTERPRISE_PER_MINUTE`.
 - Use the simulator environment for safe, deterministic testing before enabling live on‑chain submission.
 - Run behind an API gateway for rate limiting and authentication; use TLS for all external endpoints.
