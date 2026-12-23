@@ -3,6 +3,8 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { HttpService } from "@nestjs/axios";
 import { firstValueFrom } from "rxjs";
+import { context, isSpanContextValid, trace } from "@opentelemetry/api";
+import { injectContext } from "../../../config/tracing";
 import {
   WebhookDelivery,
   WebhookDeliveryStatus,
@@ -183,12 +185,29 @@ export class WebhookDeliveryService {
         getCorrelationId(),
     );
 
+    // Inject W3C Trace Context headers (traceparent / tracestate) from the
+    // active OpenTelemetry span so external webhook receivers can join the
+    // distributed trace (#164).
+    const activeContext = context.active();
+    injectContext(headers, activeContext);
+    const activeSpanContext = trace.getSpanContext(activeContext);
+    const traceId =
+      activeSpanContext && isSpanContextValid(activeSpanContext)
+        ? activeSpanContext.traceId
+        : undefined;
+
     // Update delivery status to delivering. The stored copy is what the
     // delivery and dead-letter APIs return, so subscriber-supplied credentials
     // (Authorization, X-Api-Key, ...) are redacted; the live request keeps them.
     delivery.status = WebhookDeliveryStatus.DELIVERING;
-    delivery.requestHeaders = sanitizeHeaders(headers) as Record<string, string>;
+    delivery.requestHeaders = sanitizeHeaders(headers) as Record<
+      string,
+      string
+    >;
     delivery.lastAttemptAt = new Date();
+    if (traceId) {
+      delivery.traceId = traceId;
+    }
     await this.deliveryRepo.save(delivery);
 
     const startTime = Date.now();

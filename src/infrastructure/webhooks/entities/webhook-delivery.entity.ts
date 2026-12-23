@@ -71,6 +71,10 @@ export class WebhookDelivery {
   @Column({ type: "jsonb", nullable: true })
   metadata?: Record<string, any>;
 
+  @Column({ type: "varchar", length: 64, nullable: true })
+  @Index()
+  traceId?: string;
+
   @CreateDateColumn()
   createdAt: Date;
 

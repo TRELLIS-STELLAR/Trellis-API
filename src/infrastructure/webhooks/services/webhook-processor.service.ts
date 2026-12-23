@@ -4,12 +4,19 @@ import { Job } from "bullmq";
 import { WebhookDeliveryService } from "./webhook-delivery.service";
 import { runJobWithCorrelation } from "../../../common/correlation/correlation-context";
 import { sanitizeErrorMessage } from "../../../logging/sanitize.util";
+import {
+  CapturedTraceContext,
+  TRACE_CONTEXT_FIELD,
+  runTracedJob,
+} from "../../../observability/async-job-tracing";
 
 export interface WebhookDeliveryJobData {
   deliveryId: string;
   eventId: string;
   /** Correlation ID of the request that raised the event (#270). */
   _correlationId?: string;
+  /** W3C trace context captured when the webhook event was enqueued (#164). */
+  [TRACE_CONTEXT_FIELD]?: CapturedTraceContext;
 }
 
 @Processor("webhook-delivery")
@@ -29,7 +36,11 @@ export class WebhookProcessor extends WorkerHost {
 
   async handleDelivery(job: Job<WebhookDeliveryJobData>) {
     return runJobWithCorrelation(job.data, (correlationId) =>
-      this.deliver(job, correlationId),
+      runTracedJob(
+        "webhook.deliver",
+        job.data as unknown as Record<string, unknown>,
+        () => this.deliver(job, correlationId),
+      ),
     );
   }
 
