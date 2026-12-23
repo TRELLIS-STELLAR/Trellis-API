@@ -1,4 +1,6 @@
 import { Injectable, NotFoundException, Optional } from "@nestjs/common";
+import { InjectRepository } from "@nestjs/typeorm";
+import { Repository } from "typeorm";
 import {
   billingEstimatedChargesCents,
   billingProrationNetCents,
@@ -15,6 +17,9 @@ import {
   DomainInvariants,
   enforceInvariant,
 } from "../common/invariants/domain-invariants";
+import { BillingAuditRecord } from "./entities/billing-audit-record.entity";
+import { BillingSubscription } from "./entities/billing-subscription.entity";
+import { BillingUsageRecord } from "./entities/billing-usage-record.entity";
 
 export interface BillingPlan {
   id: string;
@@ -153,15 +158,39 @@ interface AccountSubscription {
 
 @Injectable()
 export class BillingService {
-  private readonly accountPlans = new Map<string, string>();
-  private readonly subscriptions = new Map<string, AccountSubscription>();
-  private readonly auditTrail = new Map<string, BillingAuditEntry[]>();
-  private readonly usage = new Map<string, UsageRecord[]>();
-  private readonly idempotencyKeys = new Map<string, UsageRecord>();
-
   constructor(
     @Optional() private readonly clock: () => Date = () => new Date(),
+    @Optional()
+    @InjectRepository(BillingSubscription)
+    private readonly subscriptionsRepo?: Repository<BillingSubscription>,
+    @Optional()
+    @InjectRepository(BillingUsageRecord)
+    private readonly usageRepo?: Repository<BillingUsageRecord>,
+    @Optional()
+    @InjectRepository(BillingAuditRecord)
+    private readonly auditRepo?: Repository<BillingAuditRecord>,
   ) {}
+
+  private get subscriptions(): Repository<BillingSubscription> {
+    if (!this.subscriptionsRepo) {
+      throw new Error("BillingSubscription repository is not configured");
+    }
+    return this.subscriptionsRepo;
+  }
+
+  private get usage(): Repository<BillingUsageRecord> {
+    if (!this.usageRepo) {
+      throw new Error("BillingUsageRecord repository is not configured");
+    }
+    return this.usageRepo;
+  }
+
+  private get auditTrail(): Repository<BillingAuditRecord> {
+    if (!this.auditRepo) {
+      throw new Error("BillingAuditRecord repository is not configured");
+    }
+    return this.auditRepo;
+  }
 
   getPlans(): BillingPlan[] {
     return PLANS.map((plan) => ({ ...plan }));
@@ -176,16 +205,19 @@ export class BillingService {
    * value on the old tier is credited, the remaining time on the new tier is
    * charged, and both land in the audit trail with their own line items.
    */
-  setPlan(
+  async setPlan(
     accountId: string,
     planId: string,
     options: SetPlanOptions = {},
-  ): PlanChangeResult {
+  ): Promise<PlanChangeResult> {
     const plan = this.findPlan(planId);
     const at = options.at ?? this.clock();
-    const previousPlan = this.getPlan(accountId);
-    const isFirstSubscription = !this.subscriptions.has(accountId);
-    const subscription = this.ensureSubscription(
+    const previousPlan = await this.getPlan(accountId);
+    const existing = await this.subscriptions.findOne({
+      where: { accountId },
+    });
+    const isFirstSubscription = !existing;
+    const subscription = await this.ensureSubscription(
       accountId,
       at,
       options.cycleStart,
@@ -218,18 +250,20 @@ export class BillingService {
         }),
       );
     } catch (error) {
-      if (isFirstSubscription) this.subscriptions.delete(accountId);
+      if (isFirstSubscription) {
+        await this.subscriptions.delete({ accountId });
+      }
       throw error;
     }
     Object.assign(subscription, next);
-    this.accountPlans.set(accountId, plan.id);
+    await this.subscriptions.save(this.toSubscriptionEntity(accountId, next));
 
     // Every plan change is written to the ledger — an activation included,
     // since that is the first money the account is charged — but re-submitting
     // the tier an account is already on moves no money and is not recorded, so
     // a client retry cannot pad the trail with no-op entries.
     if (proration.direction !== "unchanged") {
-      this.recordAuditEntry(accountId, proration);
+      await this.recordAuditEntry(accountId, proration);
     }
 
     billingProrationNetCents.inc(
@@ -247,23 +281,35 @@ export class BillingService {
     };
   }
 
-  getPlan(accountId: string): BillingPlan {
-    return this.findPlan(this.accountPlans.get(accountId) ?? "free");
+  async getPlan(accountId: string): Promise<BillingPlan> {
+    const subscription = await this.subscriptions.findOne({
+      where: { accountId },
+    });
+    return this.findPlan(subscription?.planId ?? "free");
   }
 
-  getBillingCycle(accountId: string): BillingCycle | null {
-    const subscription = this.subscriptions.get(accountId);
+  async getBillingCycle(accountId: string): Promise<BillingCycle | null> {
+    const subscription = await this.subscriptions.findOne({
+      where: { accountId },
+    });
     return subscription ? this.toBillingCycle(subscription) : null;
   }
 
   /** Unspent proration credit available to offset the next invoice. */
-  getCreditBalanceCents(accountId: string): number {
-    return this.subscriptions.get(accountId)?.creditBalanceCents ?? 0;
+  async getCreditBalanceCents(accountId: string): Promise<number> {
+    const subscription = await this.subscriptions.findOne({
+      where: { accountId },
+    });
+    return subscription?.creditBalanceCents ?? 0;
   }
 
   /** Plan-change audit entries, oldest first. */
-  getProrationHistory(accountId: string): BillingAuditEntry[] {
-    return [...(this.auditTrail.get(accountId) ?? [])];
+  async getProrationHistory(accountId: string): Promise<BillingAuditEntry[]> {
+    const entries = await this.auditTrail.find({
+      where: { accountId },
+      order: { recordedAt: "ASC", id: "ASC" },
+    });
+    return entries.map((entry) => this.toAuditEntry(entry));
   }
 
   /**
@@ -273,11 +319,13 @@ export class BillingService {
    * up. Returns `null` while the current cycle is still running, so a scheduler
    * can call this freely.
    */
-  rolloverBillingCycle(
+  async rolloverBillingCycle(
     accountId: string,
     at = this.clock(),
-  ): BillingRolloverResult | null {
-    const subscription = this.subscriptions.get(accountId);
+  ): Promise<BillingRolloverResult | null> {
+    const subscription = await this.subscriptions.findOne({
+      where: { accountId },
+    });
     if (!subscription || at.getTime() < subscription.cycleEnd.getTime()) {
       return null;
     }
@@ -290,6 +338,7 @@ export class BillingService {
     const closedCycle = this.toBillingCycle(subscription);
     subscription.cycleStart = subscription.cycleEnd;
     subscription.cycleEnd = addBillingMonth(subscription.cycleStart);
+    await this.subscriptions.save(subscription);
 
     return {
       accountId,
@@ -297,52 +346,71 @@ export class BillingService {
       nextCycle: this.toBillingCycle(subscription),
       creditBalanceCents: subscription.creditBalanceCents,
       writtenOffCreditCents,
-      plan: { ...this.getPlan(accountId) },
+      plan: { ...(await this.getPlan(accountId)) },
     };
   }
 
-  recordUsage(
+  async recordUsage(
     accountId: string,
     input: Omit<UsageRecord, "accountId" | "recordedAt">,
-  ): UsageRecord {
-    const idempotencyKey = input.idempotencyKey
-      ? `${accountId}:${input.idempotencyKey}`
-      : undefined;
+  ): Promise<UsageRecord> {
+    const idempotencyKey = input.idempotencyKey ?? null;
     if (idempotencyKey) {
-      const existing = this.idempotencyKeys.get(idempotencyKey);
+      const existing = await this.usage.findOne({
+        where: { accountId, idempotencyKey },
+      });
       if (existing) {
-        return existing;
+        return this.toUsageRecord(existing);
       }
     }
 
-    const record: UsageRecord = {
-      ...input,
+    const recordedAt = new Date().toISOString();
+    const entity = this.usage.create({
       accountId,
-      recordedAt: new Date().toISOString(),
-    };
-    const records = this.usage.get(accountId) ?? [];
-    records.push(record);
-    this.usage.set(accountId, records);
-    if (idempotencyKey) this.idempotencyKeys.set(idempotencyKey, record);
+      metric: input.metric,
+      quantity: input.quantity,
+      tokenizedAccessId: input.tokenizedAccessId ?? null,
+      idempotencyKey,
+      recordedAt,
+    });
+    try {
+      await this.usage.save(entity);
+    } catch (error) {
+      // A concurrent request may have inserted the same idempotency key first;
+      // the unique constraint is the source of truth, so return that record.
+      if (idempotencyKey && this.isUniqueViolation(error)) {
+        const existing = await this.usage.findOne({
+          where: { accountId, idempotencyKey },
+        });
+        if (existing) {
+          return this.toUsageRecord(existing);
+        }
+      }
+      throw error;
+    }
 
     billingUsageUnits.inc(
-      { plan: this.getPlan(accountId).id, metric: input.metric },
+      { plan: (await this.getPlan(accountId)).id, metric: input.metric },
       input.quantity,
     );
-    return record;
+    return this.toUsageRecord(entity);
   }
 
-  getUsage(accountId: string): UsageRecord[] {
-    return [...(this.usage.get(accountId) ?? [])];
+  async getUsage(accountId: string): Promise<UsageRecord[]> {
+    const records = await this.usage.find({
+      where: { accountId },
+      order: { recordedAt: "ASC", id: "ASC" },
+    });
+    return records.map((record) => this.toUsageRecord(record));
   }
 
-  createInvoicePreview(
+  async createInvoicePreview(
     accountId: string,
     periodStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1),
     periodEnd = new Date(),
-  ): InvoicePreview {
-    const plan = this.getPlan(accountId);
-    const units = this.getUsage(accountId)
+  ): Promise<InvoicePreview> {
+    const plan = await this.getPlan(accountId);
+    const units = (await this.getUsage(accountId))
       .filter((record) => {
         const timestamp = new Date(record.recordedAt).getTime();
         return (
@@ -376,7 +444,7 @@ export class BillingService {
     // negative line item, capped at the amount owed, so a preview can never
     // total below zero and never promises credit the customer has not earned.
     const applicableCreditCents = Math.min(
-      this.applicableCreditCents(accountId, periodEnd),
+      await this.applicableCreditCents(accountId, periodEnd),
       Math.max(chargeCents, 0),
     );
     if (applicableCreditCents > 0) {
@@ -404,17 +472,20 @@ export class BillingService {
     };
   }
 
-  exportUsage(accountId: string, format: "stripe"): StripeUsageExport;
-  exportUsage(accountId: string, format: "csv"): string;
+  exportUsage(
+    accountId: string,
+    format: "stripe",
+  ): Promise<StripeUsageExport>;
+  exportUsage(accountId: string, format: "csv"): Promise<string>;
   exportUsage(
     accountId: string,
     format: "csv" | "stripe",
-  ): StripeUsageExport | string;
-  exportUsage(
+  ): Promise<StripeUsageExport | string>;
+  async exportUsage(
     accountId: string,
     format: "csv" | "stripe",
-  ): StripeUsageExport | string {
-    const records = this.getUsage(accountId);
+  ): Promise<StripeUsageExport | string> {
+    const records = await this.getUsage(accountId);
     if (format === "stripe") {
       return {
         customer: accountId,
@@ -452,12 +523,14 @@ export class BillingService {
     return plan;
   }
 
-  private ensureSubscription(
+  private async ensureSubscription(
     accountId: string,
     at: Date,
     cycleStart?: Date,
-  ): AccountSubscription {
-    const existing = this.subscriptions.get(accountId);
+  ): Promise<AccountSubscription> {
+    const existing = await this.subscriptions.findOne({
+      where: { accountId },
+    });
     if (existing) return existing;
 
     // A first activation opens the first cycle. The anchor is either supplied by
@@ -465,14 +538,16 @@ export class BillingService {
     // instant itself.
     const start = cycleStart ?? at;
     const subscription: AccountSubscription = {
-      planId: this.accountPlans.get(accountId) ?? "free",
+      planId: "free",
       cycleStart: start,
       cycleEnd: addBillingMonth(start),
       creditBalanceCents: 0,
       creditCycleStart: null,
       creditCycleEnd: null,
     };
-    this.subscriptions.set(accountId, subscription);
+    await this.subscriptions.save(
+      this.toSubscriptionEntity(accountId, subscription),
+    );
     return subscription;
   }
 
@@ -508,8 +583,13 @@ export class BillingService {
    * Credit still usable at `periodEnd`. Expired credit is dropped here rather
    * than silently offsetting an invoice it was never issued against.
    */
-  private applicableCreditCents(accountId: string, periodEnd: Date): number {
-    const subscription = this.subscriptions.get(accountId);
+  private async applicableCreditCents(
+    accountId: string,
+    periodEnd: Date,
+  ): Promise<number> {
+    const subscription = await this.subscriptions.findOne({
+      where: { accountId },
+    });
     if (!subscription || subscription.creditBalanceCents <= 0) return 0;
     if (
       subscription.creditCycleEnd &&
@@ -520,12 +600,13 @@ export class BillingService {
     return subscription.creditBalanceCents;
   }
 
-  private recordAuditEntry(
+  private async recordAuditEntry(
     accountId: string,
     proration: ProrationQuote,
-  ): BillingAuditEntry {
+  ): Promise<BillingAuditEntry> {
+    const recordedAt = this.clock().toISOString();
     const entry: BillingAuditEntry = {
-      id: `${accountId}:${proration.effectiveAt}:${proration.toPlanId}:${this.auditTrail.get(accountId)?.length ?? 0}`,
+      id: `${accountId}:${proration.effectiveAt}:${proration.toPlanId}:${recordedAt}`,
       accountId,
       fromPlanId: proration.fromPlanId,
       toPlanId: proration.toPlanId,
@@ -541,19 +622,82 @@ export class BillingService {
       netAmountCents: proration.netAmountCents,
       currency: "usd",
       lineItems: proration.lineItems,
-      recordedAt: this.clock().toISOString(),
+      recordedAt,
     };
-    const entries = this.auditTrail.get(accountId) ?? [];
-    entries.push(entry);
-    this.auditTrail.set(accountId, entries);
+    await this.auditTrail.save(
+      this.auditTrail.create({
+        ...entry,
+        lineItems: JSON.stringify(entry.lineItems),
+      }),
+    );
     return entry;
   }
 
-  private toBillingCycle(subscription: AccountSubscription): BillingCycle {
+  private toBillingCycle(
+    subscription: Pick<
+      AccountSubscription,
+      "cycleStart" | "cycleEnd"
+    >,
+  ): BillingCycle {
     return {
       cycleStart: subscription.cycleStart.toISOString(),
       cycleEnd: subscription.cycleEnd.toISOString(),
     };
+  }
+
+  private toSubscriptionEntity(
+    accountId: string,
+    subscription: AccountSubscription,
+  ): BillingSubscription {
+    return this.subscriptions.create({
+      accountId,
+      planId: subscription.planId,
+      cycleStart: subscription.cycleStart,
+      cycleEnd: subscription.cycleEnd,
+      creditBalanceCents: subscription.creditBalanceCents,
+      creditCycleStart: subscription.creditCycleStart,
+      creditCycleEnd: subscription.creditCycleEnd,
+    });
+  }
+
+  private toUsageRecord(entity: BillingUsageRecord): UsageRecord {
+    return {
+      accountId: entity.accountId,
+      metric: entity.metric,
+      quantity: entity.quantity,
+      tokenizedAccessId: entity.tokenizedAccessId ?? undefined,
+      idempotencyKey: entity.idempotencyKey ?? undefined,
+      recordedAt: entity.recordedAt,
+    };
+  }
+
+  private toAuditEntry(entity: BillingAuditRecord): BillingAuditEntry {
+    return {
+      id: entity.id,
+      accountId: entity.accountId,
+      fromPlanId: entity.fromPlanId,
+      toPlanId: entity.toPlanId,
+      direction: entity.direction as ProrationDirection,
+      effectiveAt: entity.effectiveAt,
+      cycleStart: entity.cycleStart,
+      cycleEnd: entity.cycleEnd,
+      totalCycleDays: entity.totalCycleDays,
+      remainingDays: entity.remainingDays,
+      remainingFraction: entity.remainingFraction,
+      unusedCreditCents: entity.unusedCreditCents,
+      newPlanChargeCents: entity.newPlanChargeCents,
+      netAmountCents: entity.netAmountCents,
+      currency: "usd",
+      lineItems: JSON.parse(entity.lineItems) as ProrationLineItem[],
+      recordedAt: entity.recordedAt,
+    };
+  }
+
+  private isUniqueViolation(error: unknown): boolean {
+    const code = (error as { code?: string; driverError?: { code?: string } })
+      ?.code ??
+      (error as { driverError?: { code?: string } })?.driverError?.code;
+    return code === "23505" || code === "ER_DUP_ENTRY" || code === "SQLITE_CONSTRAINT";
   }
 
   private csv(value: string | number): string {

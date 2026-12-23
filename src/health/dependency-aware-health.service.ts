@@ -9,31 +9,32 @@
  * - Circuit breaker pattern for failing dependencies
  * - Authorization-aware health checks
  * - Detailed recovery guidance
+ * - Sanitized public health view
  */
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from "@nestjs/common";
 
 export enum DependencyType {
-  DATABASE = 'database',
-  CACHE = 'cache',
-  EXTERNAL_API = 'external_api',
-  MESSAGE_QUEUE = 'message_queue',
-  FILE_STORAGE = 'file_storage',
-  AUTH_SERVICE = 'auth_service',
-  PAYMENT_GATEWAY = 'payment_gateway',
+  DATABASE = "database",
+  CACHE = "cache",
+  EXTERNAL_API = "external_api",
+  MESSAGE_QUEUE = "message_queue",
+  FILE_STORAGE = "file_storage",
+  AUTH_SERVICE = "auth_service",
+  PAYMENT_GATEWAY = "payment_gateway",
 }
 
 export enum Criticality {
-  CRITICAL = 'critical',
-  OPTIONAL = 'optional',
-  DEGRADED_OK = 'degraded_ok',
+  CRITICAL = "critical",
+  OPTIONAL = "optional",
+  DEGRADED_OK = "degraded_ok",
 }
 
 export enum DependencyStatus {
-  HEALTHY = 'healthy',
-  DEGRADED = 'degraded',
-  UNHEALTHY = 'unhealthy',
-  UNKNOWN = 'unknown',
+  HEALTHY = "healthy",
+  DEGRADED = "degraded",
+  UNHEALTHY = "unhealthy",
+  UNKNOWN = "unknown",
 }
 
 export interface DependencyConfig {
@@ -78,6 +79,31 @@ export interface SystemHealthStatus {
   requiresAdminIntervention: boolean;
 }
 
+export interface PublicDependencyHealthCheck {
+  name: string;
+  type: DependencyType;
+  criticality: Criticality;
+  critical: boolean;
+  status: DependencyStatus;
+  circuitBreakerOpen: boolean;
+}
+
+/**
+ * Sanitized view safe for public consumption: no raw error messages,
+ * recovery guidance, or response times.
+ */
+export interface PublicDependencyHealthStatus {
+  status: DependencyStatus;
+  score: number;
+  timestamp: Date;
+  checks: PublicDependencyHealthCheck[];
+  degradedDependencies: string[];
+  criticalFailures: string[];
+  canAcceptTraffic: boolean;
+  canProcessBackgroundJobs: boolean;
+  requiresAdminIntervention: boolean;
+}
+
 export interface HealthMetrics {
   totalChecks: number;
   healthyCount: number;
@@ -87,23 +113,35 @@ export interface HealthMetrics {
   circuitBreakersOpen: number;
 }
 
+function cloneDependencyHealth(state: DependencyHealth): DependencyHealth {
+  return { ...state, lastChecked: new Date(state.lastChecked) };
+}
+
 @Injectable()
 export class DependencyAwareHealthService {
   private readonly logger = new Logger(DependencyAwareHealthService.name);
   private readonly dependencies = new Map<string, DependencyConfig>();
   private readonly dependencyState = new Map<string, DependencyHealth>();
-  private readonly circuitBreakers = new Map<string, {
-    failures: number;
-    lastFailure: Date;
-    openUntil?: Date;
-  }>();
+  private readonly inFlightChecks = new Map<
+    string,
+    Promise<DependencyHealth | null>
+  >();
+  private readonly circuitBreakers = new Map<
+    string,
+    {
+      failures: number;
+      lastFailure: Date;
+      openUntil?: Date;
+    }
+  >();
 
   /**
    * Register a dependency for health monitoring.
    */
   registerDependency(config: DependencyConfig): void {
     this.dependencies.set(config.name, config);
-    
+    this.circuitBreakers.delete(config.name);
+
     // Initialize state
     this.dependencyState.set(config.name, {
       name: config.name,
@@ -139,18 +177,25 @@ export class DependencyAwareHealthService {
     );
     const criticalFailures = criticalDeps
       .filter((d) => d.status === DependencyStatus.UNHEALTHY)
-      .map((d) => `${d.name}: ${d.message || 'unhealthy'}`);
+      .map((d) => `${d.name}: ${d.message || "unhealthy"}`);
 
-    const optionalDeps = dependencies.filter(
-      (d) => d.criticality === Criticality.OPTIONAL,
-    );
-    const degradedDeps = dependencies.filter(
-      (d) => d.status === DependencyStatus.DEGRADED,
-    );
-    
-    const degradedReasons = degradedDeps.map(
-      (d) => `${d.name}: ${d.message || 'degraded'}`,
-    );
+    const degradedReasons: string[] = [];
+    for (const dependency of dependencies) {
+      if (dependency.criticality === Criticality.CRITICAL) {
+        if (
+          dependency.status === DependencyStatus.DEGRADED ||
+          dependency.status === DependencyStatus.UNKNOWN
+        ) {
+          degradedReasons.push(
+            `${dependency.name}: ${dependency.message || dependency.status}`,
+          );
+        }
+      } else if (dependency.status !== DependencyStatus.HEALTHY) {
+        degradedReasons.push(
+          `${dependency.name}: ${dependency.message || dependency.status}`,
+        );
+      }
+    }
 
     // Calculate overall status
     let overall: DependencyStatus;
@@ -171,8 +216,7 @@ export class DependencyAwareHealthService {
       (d) => d.status === DependencyStatus.HEALTHY,
     ).length;
     const totalCount = dependencies.length;
-    const baseScore =
-      totalCount > 0 ? (healthyCount / totalCount) * 100 : 100;
+    const baseScore = totalCount > 0 ? (healthyCount / totalCount) * 100 : 100;
 
     // Penalize for critical failures
     const criticalPenalty = criticalFailures.length * 30;
@@ -188,12 +232,58 @@ export class DependencyAwareHealthService {
       canAcceptTraffic: criticalFailures.length === 0,
       canProcessBackgroundJobs:
         criticalFailures.length === 0 &&
-        dependencies.filter(
+        dependencies.every(
           (d) =>
-            d.name === 'message_queue' &&
-            d.status === DependencyStatus.UNHEALTHY,
-        ).length === 0,
+            d.type !== DependencyType.MESSAGE_QUEUE ||
+            d.status === DependencyStatus.HEALTHY ||
+            d.status === DependencyStatus.DEGRADED,
+        ),
       requiresAdminIntervention: criticalFailures.length > 0,
+    };
+  }
+
+  /**
+   * Get a sanitized public health status. Raw messages and recovery guidance
+   * are excluded because health-check errors can contain hosts or credentials.
+   */
+  async getPublicHealthStatus(): Promise<PublicDependencyHealthStatus> {
+    const health = await this.getSystemHealth();
+    const criticalFailedNames = health.dependencies
+      .filter(
+        (d) =>
+          d.criticality === Criticality.CRITICAL &&
+          d.status === DependencyStatus.UNHEALTHY,
+      )
+      .map((d) => d.name);
+    const degradedNames = health.dependencies
+      .filter((d) => {
+        if (d.criticality === Criticality.CRITICAL) {
+          return (
+            d.status === DependencyStatus.DEGRADED ||
+            d.status === DependencyStatus.UNKNOWN
+          );
+        }
+        return d.status !== DependencyStatus.HEALTHY;
+      })
+      .map((d) => d.name);
+
+    return {
+      status: health.overall,
+      score: health.score,
+      timestamp: health.timestamp,
+      checks: health.dependencies.map((d) => ({
+        name: d.name,
+        type: d.type,
+        criticality: d.criticality,
+        critical: d.criticality === Criticality.CRITICAL,
+        status: d.status,
+        circuitBreakerOpen: d.circuitBreakerOpen,
+      })),
+      degradedDependencies: degradedNames,
+      criticalFailures: criticalFailedNames,
+      canAcceptTraffic: health.canAcceptTraffic,
+      canProcessBackgroundJobs: health.canProcessBackgroundJobs,
+      requiresAdminIntervention: health.requiresAdminIntervention,
     };
   }
 
@@ -207,65 +297,115 @@ export class DependencyAwareHealthService {
       return null;
     }
 
-    const state = this.dependencyState.get(name);
-    if (!state) return null;
+    const existing = this.inFlightChecks.get(name);
+    if (existing) {
+      const result = await existing;
+      return result ? cloneDependencyHealth(result) : null;
+    }
+
+    const run = this.performCheck(name, config).finally(() => {
+      this.inFlightChecks.delete(name);
+    });
+    this.inFlightChecks.set(name, run);
+    const result = await run;
+    return result ? cloneDependencyHealth(result) : null;
+  }
+
+  private async performCheck(
+    name: string,
+    config: DependencyConfig,
+  ): Promise<DependencyHealth | null> {
+    const current = this.dependencyState.get(name);
+    if (!current) return null;
 
     // Check circuit breaker
     if (this.isCircuitBreakerOpen(name)) {
-      state.circuitBreakerOpen = true;
-      state.status = DependencyStatus.UNHEALTHY;
-      state.message = 'Circuit breaker open';
-      state.recoveryGuidance = 'Wait for circuit breaker cooldown';
+      const state: DependencyHealth = {
+        ...current,
+        lastChecked: new Date(),
+        status: DependencyStatus.UNHEALTHY,
+        circuitBreakerOpen: true,
+        message: "Circuit breaker open",
+        recoveryGuidance:
+          current.recoveryGuidance ?? this.getRecoveryGuidance(config),
+      };
+      this.dependencyState.set(name, state);
       return state;
     }
 
     // Execute health check with timeout and retries
     let lastError: Error | null = null;
     let result: HealthCheckResult | null = null;
+    let succeeded = false;
 
     for (let attempt = 0; attempt <= config.retryAttempts; attempt++) {
       try {
-        result = await this.executeWithTimeout(
+        const candidate = await this.executeWithTimeout(
           config.healthCheckFn,
           config.timeout,
         );
-        
-        // Success - reset circuit breaker
-        this.resetCircuitBreaker(name);
+
+        if (
+          candidate.status === DependencyStatus.UNHEALTHY ||
+          candidate.status === DependencyStatus.UNKNOWN
+        ) {
+          lastError = new Error(
+            candidate.message || `Dependency reported ${candidate.status}`,
+          );
+          result = candidate;
+          if (attempt < config.retryAttempts) {
+            await this.sleep(Math.pow(2, attempt) * 100);
+            continue;
+          }
+          break;
+        }
+
+        result = candidate;
+        succeeded = true;
         break;
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
-        
+        result = null;
         if (attempt < config.retryAttempts) {
-          // Exponential backoff
           await this.sleep(Math.pow(2, attempt) * 100);
         }
       }
     }
 
-    // Update state
-    state.lastChecked = new Date();
-
-    if (result) {
-      state.status = result.status;
-      state.responseTime = result.responseTime;
-      state.message = result.message;
-      state.consecutiveFailures = 0;
-      state.circuitBreakerOpen = false;
-    } else {
-      state.status = DependencyStatus.UNHEALTHY;
-      state.message = lastError?.message || 'Health check failed';
-      state.consecutiveFailures++;
-      
-      // Update circuit breaker
-      this.recordFailure(name);
-      
-      if (this.isCircuitBreakerOpen(name)) {
-        state.circuitBreakerOpen = true;
-        state.recoveryGuidance = this.getRecoveryGuidance(config);
-      }
+    const now = new Date();
+    if (succeeded && result) {
+      // Successful check resets circuit breaker and failure streak.
+      this.resetCircuitBreaker(name);
+      const state: DependencyHealth = {
+        ...current,
+        lastChecked: now,
+        status: result.status,
+        responseTime: result.responseTime,
+        message: result.message,
+        consecutiveFailures: 0,
+        circuitBreakerOpen: false,
+        recoveryGuidance: undefined,
+      };
+      this.dependencyState.set(name, state);
+      return state;
     }
 
+    // Failure: either a thrown error/timeout or a resolved UNHEALTHY result.
+    this.recordFailure(name);
+    const breakerOpen = this.isCircuitBreakerOpen(name);
+    const state: DependencyHealth = {
+      ...current,
+      lastChecked: now,
+      status:
+        result?.status === DependencyStatus.UNKNOWN
+          ? DependencyStatus.UNKNOWN
+          : DependencyStatus.UNHEALTHY,
+      responseTime: result?.responseTime,
+      message: result?.message || lastError?.message || "Health check failed",
+      consecutiveFailures: current.consecutiveFailures + 1,
+      circuitBreakerOpen: breakerOpen,
+      recoveryGuidance: this.getRecoveryGuidance(config),
+    };
     this.dependencyState.set(name, state);
     return state;
   }
@@ -275,8 +415,8 @@ export class DependencyAwareHealthService {
    */
   async canAuthorizeRequests(): Promise<boolean> {
     const health = await this.getSystemHealth();
-    
-    // Can authorize if auth service and database are healthy
+
+    // Can authorize if auth service and database are healthy or degraded.
     const authService = health.dependencies.find(
       (d) => d.type === DependencyType.AUTH_SERVICE,
     );
@@ -284,10 +424,12 @@ export class DependencyAwareHealthService {
       (d) => d.type === DependencyType.DATABASE,
     );
 
-    return (
-      (!authService || authService.status !== DependencyStatus.UNHEALTHY) &&
-      (!database || database.status !== DependencyStatus.UNHEALTHY)
-    );
+    const usable = (dependency: DependencyHealth | undefined) =>
+      !dependency ||
+      (dependency.status !== DependencyStatus.UNHEALTHY &&
+        dependency.status !== DependencyStatus.UNKNOWN);
+
+    return usable(authService) && usable(database);
   }
 
   /**
@@ -332,11 +474,15 @@ export class DependencyAwareHealthService {
    */
   resetCircuitBreakerManually(name: string): void {
     this.circuitBreakers.delete(name);
-    
+
     const state = this.dependencyState.get(name);
     if (state) {
-      state.circuitBreakerOpen = false;
-      state.consecutiveFailures = 0;
+      this.dependencyState.set(name, {
+        ...state,
+        circuitBreakerOpen: false,
+        consecutiveFailures: 0,
+        recoveryGuidance: undefined,
+      });
     }
 
     this.logger.log(`Circuit breaker manually reset for ${name}`);
@@ -346,29 +492,36 @@ export class DependencyAwareHealthService {
    * Get dependency state for monitoring.
    */
   getDependencyState(name: string): DependencyHealth | undefined {
-    return this.dependencyState.get(name);
+    const state = this.dependencyState.get(name);
+    return state ? cloneDependencyHealth(state) : undefined;
   }
 
   /**
    * List all registered dependencies.
    */
   listDependencies(): DependencyHealth[] {
-    return Array.from(this.dependencyState.values());
+    return Array.from(this.dependencyState.values()).map(cloneDependencyHealth);
   }
 
   private async executeWithTimeout<T>(
     fn: () => Promise<T>,
     timeoutMs: number,
   ): Promise<T> {
-    return Promise.race([
-      fn(),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`Timeout after ${timeoutMs}ms`)),
-          timeoutMs,
-        ),
-      ),
-    ]);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        Promise.resolve().then(fn),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Timeout after ${timeoutMs}ms`)),
+            timeoutMs,
+          );
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private sleep(ms: number): Promise<void> {
@@ -426,21 +579,21 @@ export class DependencyAwareHealthService {
   private getRecoveryGuidance(config: DependencyConfig): string {
     switch (config.type) {
       case DependencyType.DATABASE:
-        return 'Check database connection, verify credentials, and ensure database server is running';
+        return "Check database connection, verify credentials, and ensure database server is running";
       case DependencyType.CACHE:
-        return 'Verify Redis/cache server is running and accessible';
+        return "Verify Redis/cache server is running and accessible";
       case DependencyType.EXTERNAL_API:
-        return 'Check network connectivity, API credentials, and external service status';
+        return "Check network connectivity, API credentials, and external service status";
       case DependencyType.MESSAGE_QUEUE:
-        return 'Verify message queue service is running and connections are configured correctly';
+        return "Verify message queue service is running and connections are configured correctly";
       case DependencyType.FILE_STORAGE:
-        return 'Check storage service connectivity and access permissions';
+        return "Check storage service connectivity and access permissions";
       case DependencyType.AUTH_SERVICE:
-        return 'Verify authentication service is running and credentials are valid';
+        return "Verify authentication service is running and credentials are valid";
       case DependencyType.PAYMENT_GATEWAY:
-        return 'Check payment gateway credentials and service status page';
+        return "Check payment gateway credentials and service status page";
       default:
-        return 'Check logs and verify service configuration';
+        return "Check logs and verify service configuration";
     }
   }
 }

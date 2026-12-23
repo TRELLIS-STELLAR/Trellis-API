@@ -45,6 +45,8 @@ import { ImpersonationService } from "./impersonation.service";
 import { ImpersonationController } from "./impersonation.controller";
 import { ImpersonationGuard } from "./guards/impersonation.guard";
 import { NotificationModule } from "../../notifications/notification.module";
+import { SessionRevocationModule } from "../../session-revocation/session-revocation.module";
+import { SecurityEventSessionInvalidationService } from "./security-session-invalidation/security-event-session-invalidation.service";
 
 import { BullModule } from "@nestjs/bullmq";
 import { AuthEmailProcessor } from "./email-processor.service";
@@ -113,6 +115,7 @@ import { ReferralFraudService } from "src/growth/referral/referral-fraud.service
     }),
     AuditModule,
     NotificationModule,
+    SessionRevocationModule,
   ],
   controllers: [
     AuthController,
@@ -140,6 +143,7 @@ import { ReferralFraudService } from "src/growth/referral/referral-fraud.service
     ReferralFraudService,
     // New enhanced services
     EnhancedAuthService,
+    SecurityEventSessionInvalidationService,
     JwtStrategy,
     JwtAuthGuard,
     TokenBlacklistService,
@@ -169,6 +173,7 @@ import { ReferralFraudService } from "src/growth/referral/referral-fraud.service
     TokenBlacklistService,
     // New enhanced exports
     EnhancedAuthService,
+    SecurityEventSessionInvalidationService,
     // New pluggable strategy exports
     StrategyRegistry,
     StrategyAuthService,

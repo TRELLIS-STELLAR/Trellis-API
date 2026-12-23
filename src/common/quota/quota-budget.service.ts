@@ -134,6 +134,24 @@ export class QuotaBudgetService {
       this.policies.set(policy.resource, policy);
     }
     this.tierLimits = { ...DEFAULT_TIER_LIMITS };
+
+    if (!this.redis && this.isProduction()) {
+      this.logger.warn(
+        "QuotaBudgetService is running without Redis in production; " +
+          "falling back to per-instance in-memory quota state. " +
+          "Quotas will not be shared across replicas.",
+      );
+    }
+  }
+
+  /** True when running in a production environment. */
+  private isProduction(): boolean {
+    const env = (
+      this.config?.get<string>("NODE_ENV") ??
+      process.env.NODE_ENV ??
+      ""
+    ).toLowerCase();
+    return env === "production";
   }
 
   /**
@@ -467,6 +485,11 @@ export class QuotaBudgetService {
           "Redis quota increment failed, falling back to memory",
         );
       }
+    } else if (this.isProduction()) {
+      this.logger.warn(
+        "QuotaBudgetService increment using in-memory fallback in production; " +
+          "quota state is not shared across replicas.",
+      );
     }
 
     return this.memIncrement(key, cost, windowMs);
@@ -519,6 +542,11 @@ export class QuotaBudgetService {
           "Redis monthly increment failed, falling back to memory",
         );
       }
+    } else if (this.isProduction()) {
+      this.logger.warn(
+        "QuotaBudgetService monthly increment using in-memory fallback in production; " +
+          "quota state is not shared across replicas.",
+      );
     }
 
     return this.memIncrement(key, cost, resetAt.getTime() - Date.now()).total;

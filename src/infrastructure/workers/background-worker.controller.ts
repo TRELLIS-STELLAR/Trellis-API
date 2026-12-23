@@ -1,11 +1,43 @@
-import { Controller, Get, Post, Body, Param, Query, UseGuards, Logger, Patch } from "@nestjs/common";
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery, ApiParam } from "@nestjs/swagger";
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Param,
+  Query,
+  UseGuards,
+  Logger,
+  Patch,
+  Req,
+  Optional,
+} from "@nestjs/common";
+import {
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiBearerAuth,
+  ApiQuery,
+  ApiParam,
+} from "@nestjs/swagger";
 import { BackgroundWorkerService } from "./background-worker.service";
-import { ConcurrencyLimiterService, BackpressureStrategy, ConcurrencyConfig } from "./concurrency-limiter.service";
+import { CancellationService } from "./cancellation.service";
+import {
+  ConcurrencyLimiterService,
+  BackpressureStrategy,
+  ConcurrencyConfig,
+} from "./concurrency-limiter.service";
 import { JobStatus, JobPriority, WorkerJobPayload } from "./worker.interface";
 import { JwtAuthGuard } from "src/core/auth/jwt.guard";
 import { Roles, Role } from "src/common/decorators/roles.decorator";
 import { RolesGuard } from "src/common/guard/roles.guard";
+
+interface AuthenticatedWorkerRequest {
+  user?: {
+    id?: string;
+    userId?: string;
+    sub?: string;
+  };
+}
 
 @ApiTags("Background Workers")
 @ApiBearerAuth()
@@ -18,6 +50,7 @@ export class BackgroundWorkerController {
   constructor(
     private readonly workerService: BackgroundWorkerService,
     private readonly concurrencyLimiter: ConcurrencyLimiterService,
+    @Optional() private readonly cancellationService?: CancellationService,
   ) {}
 
   @Post("jobs")
@@ -44,7 +77,10 @@ export class BackgroundWorkerController {
   @ApiOperation({ summary: "List jobs with optional status filter" })
   @ApiQuery({ name: "status", enum: JobStatus, required: false })
   @ApiQuery({ name: "limit", type: Number, required: false })
-  async listJobs(@Query("status") status?: JobStatus, @Query("limit") limit?: number) {
+  async listJobs(
+    @Query("status") status?: JobStatus,
+    @Query("limit") limit?: number,
+  ) {
     const jobs = await this.workerService.listJobs(status, limit || 50);
     return { success: true, jobs, count: jobs.length };
   }
@@ -63,9 +99,28 @@ export class BackgroundWorkerController {
   @Post("jobs/:id/cancel")
   @ApiOperation({ summary: "Cancel a pending or active job" })
   @ApiParam({ name: "id", description: "Job ID" })
-  async cancelJob(@Param("id") id: string) {
+  async cancelJob(
+    @Param("id") id: string,
+    @Req() req?: AuthenticatedWorkerRequest,
+  ) {
+    if (this.cancellationService) {
+      const user = req?.user;
+      const requestedBy = user?.id ?? user?.userId ?? user?.sub;
+      const cancelled = await this.cancellationService.requestCancellation(
+        id,
+        "Cancelled by operator via API",
+        requestedBy,
+      );
+      return {
+        success: cancelled,
+        message: cancelled ? "Job cancelled" : "Job cannot be cancelled",
+      };
+    }
     const cancelled = await this.workerService.cancelJob(id);
-    return { success: cancelled, message: cancelled ? "Job cancelled" : "Job cannot be cancelled" };
+    return {
+      success: cancelled,
+      message: cancelled ? "Job cancelled" : "Job cannot be cancelled",
+    };
   }
 
   @Get("metrics")
@@ -90,12 +145,16 @@ export class BackgroundWorkerController {
   async updateConcurrency(@Body() config: Partial<ConcurrencyConfig>) {
     this.concurrencyLimiter.updateConfig(config);
     const updated = this.concurrencyLimiter.getMetrics();
-    this.logger.log(`Concurrency config updated by admin: ${JSON.stringify(config)}`);
+    this.logger.log(
+      `Concurrency config updated by admin: ${JSON.stringify(config)}`,
+    );
     return { success: true, config: updated.config };
   }
 
   @Post("concurrency/clear-queue")
-  @ApiOperation({ summary: "Clear all queued jobs waiting for concurrency slots" })
+  @ApiOperation({
+    summary: "Clear all queued jobs waiting for concurrency slots",
+  })
   @Roles(Role.ADMIN)
   async clearConcurrencyQueue() {
     this.concurrencyLimiter.clearQueue();
