@@ -1,15 +1,15 @@
 /**
  * HttpLoggingMiddleware
  *
- * Winston-backed replacement for the existing pino-based LoggingMiddleware.
+ * Winston-backed Nest middleware for structured request and response logs.
  * Logs every inbound request and its corresponding response with:
  *   - HTTP method, path, status code, and response time
  *   - Sanitized headers and request body
  *   - Request correlation ID (`x-request-id` header)
  *   - Automatic level escalation for 4xx (WARN) and 5xx (ERROR) responses
  *
- * The middleware is intentionally kept separate from the existing
- * {@link LoggingMiddleware} so both can coexist during migration.
+ * The middleware is intentionally separate from application-specific
+ * middleware so HTTP logging can be configured independently.
  */
 
 import { Injectable, NestMiddleware } from "@nestjs/common";

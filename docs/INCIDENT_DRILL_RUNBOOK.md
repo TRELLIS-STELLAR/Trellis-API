@@ -187,7 +187,7 @@ Once Phases 1–6 pass:
   4. If absent on-chain after ledger close bounds expire, retry via `RecoveryService.executeAction(entryId, 'retry', userId)` using the original `idempotencyKey`.
 
 ### 5.4 Redis / Queue Reconnection Storm & Duplicate Side-Effect Risk
-- **Failure Mode**: Redis connectivity flaps during an incident, causing Bull workers or retry schedulers to re-process stalled jobs.
+- **Failure Mode**: Redis connectivity flaps during an incident, causing BullMQ workers or retry schedulers to re-process stalled jobs.
 - **Detection**: `SideEffectLedger` / `RecoveryVerificationResult.duplicateSideEffectsDetected` monitors for any repeated execution of an `idempotencyKey`.
 - **Recovery Steps**:
   1. Never run `FLUSHALL` or `FLUSHDB` on production Redis—doing so erases idempotency locks (`IdempotencyRecord`) and rate-limit state.

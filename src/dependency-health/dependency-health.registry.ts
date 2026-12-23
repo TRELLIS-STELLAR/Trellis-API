@@ -106,7 +106,7 @@ const redis: DependencyDefinition = {
   requiredConfigKeys: [],
   remediation: {
     misconfigured:
-      "Set REDIS_URL (or REDIS_HOST/REDIS_PORT) so cache, Bull queues and distributed rate limiting have a backend.",
+      "Set REDIS_URL (or REDIS_HOST/REDIS_PORT) so cache, BullMQ queues and distributed rate limiting have a backend.",
     unavailable:
       "Check that the Redis instance is running and reachable, then confirm REDIS_URL credentials. Transient ECONNRESET during a failover is expected and self-heals.",
     degraded:
@@ -152,14 +152,14 @@ const redis: DependencyDefinition = {
 
 const backgroundJobs: DependencyDefinition = {
   id: "background_jobs",
-  label: "Bull queues (email, webhooks, workers, notifications)",
+  label: "BullMQ queues (email, webhooks, workers, notifications)",
   kind: "queue",
   criticality: "optional",
   configKeys: ["REDIS_URL", "REDIS_HOST", "REDIS_PORT"],
   requiredConfigKeys: [],
   remediation: {
     misconfigured:
-      "Bull queues require Redis. Set REDIS_URL (or REDIS_HOST/REDIS_PORT) so background jobs are processed instead of accumulating.",
+      "BullMQ queues require Redis. Set REDIS_URL (or REDIS_HOST/REDIS_PORT) so background jobs are processed instead of accumulating.",
     unavailable:
       "Queues share the Redis instance. Restore Redis; queued jobs resume automatically once the connection is back.",
     degraded:

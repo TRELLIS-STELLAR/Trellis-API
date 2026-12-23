@@ -10,12 +10,20 @@ export {
   RateLimitException,
 } from "./errors/app.exception";
 export type { ErrorResponse } from "./errors/app.exception";
+export {
+  PROBLEM_DETAILS_REGISTRY,
+  getProblemDetails,
+  toProblemDetails,
+  isProblemDetailsErrorCode,
+} from "./errors/problem-details.registry";
+export type {
+  ProblemDetailsDefinition,
+  ProblemDetailsDocument,
+} from "./errors/problem-details.registry";
 
 // Guards
 export { RolesGuard } from "./guard/roles.guard";
 export { KycGuard } from "./guard/kyc.guard";
-export { ThrottlerUserIpGuard } from "./guard/throttler.guard";
-export { QuotaGuard } from "./guard/quota.guard";
 export { NonceGuard } from "./guard/nonce.guard";
 
 // RBAC

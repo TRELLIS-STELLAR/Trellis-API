@@ -15,7 +15,7 @@ Implement bounded worker concurrency with backpressure to prevent resource exhau
    - Provides metrics: utilization, queue depth, wait times
 
 2. **Enhanced BackgroundWorkerService** (`src/infrastructure/workers/background-worker.service.ts`)
-   - Acquires concurrency slots before enqueuing jobs to Bull
+   - Acquires concurrency slots before enqueuing jobs to BullMQ
    - Releases slots on completion, terminal failure, or cancellation
    - Integrates concurrency metrics into worker metrics
    - Handles backpressure errors during enqueue and retry
@@ -179,7 +179,7 @@ Formula: `maxConcurrent × avg job duration (s) × peak rate (req/s)`
 1. `BackgroundWorkerService.enqueue()` called
 2. `ConcurrencyLimiter.acquire()` checks limit
 3. Apply backpressure if at limit (REJECT/QUEUE/THROTTLE)
-4. Enqueue to Bull queue after slot acquired
+4. Enqueue to BullMQ queue after slot acquired
 5. Worker processes job
 6. `ConcurrencyLimiter.release()` on completion/failure/cancellation
 

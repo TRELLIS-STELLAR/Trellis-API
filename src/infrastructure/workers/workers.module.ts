@@ -1,8 +1,9 @@
 import { Module } from "@nestjs/common";
 import { BackgroundWorkerController } from "./background-worker.controller";
 import { BackgroundWorkerService } from "./background-worker.service";
+import { BackgroundWorkerQueueEventsListener } from "./background-worker-queue-events.listener";
 import { ConcurrencyLimiterService } from "./concurrency-limiter.service";
-import { BullModule } from "@nestjs/bull";
+import { BullModule } from "@nestjs/bullmq";
 import { ConfigModule, ConfigService } from "@nestjs/config";
 import { EventEmitterModule } from "@nestjs/event-emitter";
 
@@ -17,7 +18,7 @@ import { EventEmitterModule } from "@nestjs/event-emitter";
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => ({
-        redis: {
+        connection: {
           host: configService.get<string>("REDIS_HOST", "localhost"),
           port: configService.get<number>("REDIS_PORT", 6379),
           password: configService.get<string>("REDIS_PASSWORD"),
@@ -32,7 +33,11 @@ import { EventEmitterModule } from "@nestjs/event-emitter";
     EventEmitterModule.forRoot(),
   ],
   controllers: [BackgroundWorkerController],
-  providers: [BackgroundWorkerService, ConcurrencyLimiterService],
+  providers: [
+    BackgroundWorkerService,
+    BackgroundWorkerQueueEventsListener,
+    ConcurrencyLimiterService,
+  ],
   exports: [BackgroundWorkerService, ConcurrencyLimiterService],
 })
 export class WorkersModule {}

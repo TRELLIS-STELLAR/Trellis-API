@@ -50,6 +50,12 @@ export enum NotificationCategory {
 @Index(["userId", "category"])
 @Index(["userId", "createdAt"])
 @Index(["scheduledAt", "status"])
+// One active (non-deleted) notification per user + deduplication key. Guards
+// the check-then-insert race in NotificationService.send.
+@Index("UQ_notifications_user_dedup_active", ["userId", "deduplicationKey"], {
+  unique: true,
+  where: `"deduplicationKey" IS NOT NULL AND "deleted" = false`,
+})
 export class Notification {
   @PrimaryGeneratedColumn("uuid")
   id: string;

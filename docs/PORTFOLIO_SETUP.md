@@ -4,7 +4,7 @@
 
 - Node.js 18+
 - PostgreSQL 12+
-- Redis (for Bull job queue)
+- Redis (for BullMQ job queue)
 - npm or yarn
 
 ## Installation
@@ -64,7 +64,7 @@ RISK_FREE_RATE=0.02
 DEFAULT_CONFIDENCE_LEVEL=0.95
 DEFAULT_VAR_CONFIDENCE=0.95
 
-# Bull Queue (Redis)
+# BullMQ (Redis)
 REDIS_HOST=localhost
 REDIS_PORT=6379
 REDIS_PASSWORD=
@@ -567,4 +567,4 @@ NODE_OPTIONS="--max-old-space-size=4096"
 - [Node.js Best Practices](https://github.com/goldbergyoni/nodebestpractices)
 - [NestJS Documentation](https://docs.nestjs.com/)
 - [TypeORM Documentation](https://typeorm.io/)
-- [Bull Queue Advanced Options](https://github.com/OptimalBits/bull/blob/develop/REFERENCE.md)
+- [BullMQ Queue Options](https://docs.bullmq.io/guide/jobs)

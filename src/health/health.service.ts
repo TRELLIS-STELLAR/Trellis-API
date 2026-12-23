@@ -103,10 +103,7 @@ export class HealthService {
   private async checkDatabase(): Promise<ComponentStatusDto> {
     const start = Date.now();
     try {
-      await Promise.race([
-        this.dataSource.query("SELECT 1"),
-        this.rejectAfterTimeout("database"),
-      ]);
+      await this.withTimeout(this.dataSource.query("SELECT 1"), "database");
       return { status: "up", responseTime: Date.now() - start };
     } catch (err: any) {
       return {
@@ -126,7 +123,7 @@ export class HealthService {
     }
     const start = Date.now();
     try {
-      await Promise.race([this.redis.ping(), this.rejectAfterTimeout("redis")]);
+      await this.withTimeout(this.redis.ping(), "redis");
       return { status: "up", responseTime: Date.now() - start };
     } catch (err: any) {
       return {
@@ -137,17 +134,29 @@ export class HealthService {
     }
   }
 
-  private rejectAfterTimeout(component: string): Promise<never> {
-    return new Promise((_, reject) =>
-      setTimeout(
-        () =>
-          reject(
-            new Error(
-              `${component} health check timed out after ${this.timeoutMs}ms`,
-            ),
-          ),
-        this.timeoutMs,
-      ),
-    );
+  private async withTimeout<T>(
+    operation: Promise<T>,
+    component: string,
+  ): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        operation,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `${component} health check timed out after ${this.timeoutMs}ms`,
+                ),
+              ),
+            this.timeoutMs,
+          );
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 }

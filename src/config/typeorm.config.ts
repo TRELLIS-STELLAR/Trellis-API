@@ -77,10 +77,12 @@ export const SHARED_MIGRATION_PATHS: readonly string[] = IS_COMPILED_JS
   ? [
       toGlobPath(SOURCE_ROOT, "migrations", "!(*.spec).js"),
       toGlobPath(SOURCE_ROOT, "**", "migration", "!(*.spec).js"),
+      toGlobPath(SOURCE_ROOT, "**", "migrations", "!(*.spec).js"),
     ]
   : [
       toGlobPath(SOURCE_ROOT, "migrations", "!(*.spec|*.d).ts"),
       toGlobPath(SOURCE_ROOT, "**", "migration", "!(*.spec|*.d).ts"),
+      toGlobPath(SOURCE_ROOT, "**", "migrations", "!(*.spec|*.d).ts"),
     ];
 
 /**
@@ -359,6 +361,9 @@ export function createCliDataSourceOptions(
       IS_COMPILED_JS
         ? toGlobPath(SOURCE_ROOT, "**", "*.entity.js")
         : toGlobPath(SOURCE_ROOT, "**", "!(*.d).entity.ts"),
+      IS_COMPILED_JS
+        ? toGlobPath(SOURCE_ROOT, "**", "entities", "*.entity.js")
+        : toGlobPath(SOURCE_ROOT, "**", "entities", "!(*.d).entity.ts"),
     ],
     synchronize: false,
     migrationsRun: false,

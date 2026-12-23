@@ -140,7 +140,7 @@ describe("HealthService", () => {
     it("returns down with timeout message when database times out", async () => {
       // 50ms timeout, query never resolves within that window
       (mockDs.query as jest.Mock).mockImplementation(
-        () => new Promise((resolve) => setTimeout(resolve, 5000)),
+        () => new Promise(() => undefined),
       );
       const shortSvc = await buildService(mockDs, null, 50);
       const result = await shortSvc.getReadiness();
@@ -151,6 +151,16 @@ describe("HealthService", () => {
     it("includes a valid ISO timestamp", async () => {
       const result = await service.getReadiness();
       expect(new Date(result.timestamp).toISOString()).toBe(result.timestamp);
+    });
+
+    it("clears timeout timers after successful checks", async () => {
+      jest.useFakeTimers();
+      try {
+        await service.getReadiness();
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 
