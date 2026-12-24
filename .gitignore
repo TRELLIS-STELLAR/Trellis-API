@@ -173,3 +173,7 @@ client/
 # OpenAPI Generator CLI cache
 .openapi-generator/
 openapitools.json
+
+# Legacy/temporary build output artifacts
+test-main/
+test-main.zip

@@ -28,6 +28,9 @@ jobs:
       - name: Check circular module dependencies
         run: npm run check:circular
 
+      - name: Check unused and Node-builtin-shadowing dependencies
+        run: npm run check:deps
+
       - name: Generate GraphQL TypeScript types
         run: |
           npm run graphql:codegen
