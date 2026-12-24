@@ -4,8 +4,20 @@
 
 The dependency outage fallback and recovery system provides graceful degradation and automatic recovery when external dependencies fail. Instead of failing all requests, the system enters defined degraded modes with user-friendly fallback behaviors.
 
-**Issue**: #355 - Dependency outage fallback and recovery UX
+**Issues**: #355, #537 - Dependency outage fallback and recovery UX
 
+
+
+## Issue #537 Verification (Focused Vertical Slice)
+
+This repository already contains the dependency-outage fallback/recovery UX slice described by #537. This section maps the issue acceptance criteria to the existing implementation for maintainer verification.
+
+- **Normal path**: healthy dependencies keep `DegradedModeLevel.NORMAL`; requests proceed normally (`DependencyDegradedModeService` / `DegradedModeGuard`).
+- **Failure path**: unhealthy dependencies trigger capability fallbacks (`queue_for_later`, `serve_stale`, `read_only`, `reject_with_503`) with user-facing recovery guidance (`FallbackHandlerService`).
+- **Retry/recovery path**: `RecoveryDetectorService` polls health transitions, emits recovery/degradation events, and processes queued operations when capabilities recover.
+- **Authorization path**: protected routes remain behind normal auth; degraded-mode enforcement returns deterministic 503 degraded responses when a capability is unavailable. Public status UX is exposed via `UserStatusController` (`/status`) without authentication.
+- **Automated verification**: `src/dependency-health/degraded-mode/fallback-recovery.e2e.spec.ts` and degraded-mode unit specs cover fallback/recovery behavior.
+- **Edge cases / rollback**: queue overflow, stale-data age limits, unknown dependency keys (fail-safe to disabled), and feature-flag/config rollback (`DEGRADED_MODE_ENABLED=false`) are documented above.
 ## Architecture
 
 ### Core Components

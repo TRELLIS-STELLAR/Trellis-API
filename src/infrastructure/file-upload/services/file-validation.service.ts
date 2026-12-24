@@ -1,4 +1,4 @@
-import 'multer';
+import "multer";
 import { Injectable, Logger, BadRequestException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { FileCategory } from "../entities/uploaded-file.entity";
@@ -31,8 +31,7 @@ export class FileValidationService {
     );
 
     this.maxFileSize =
-      this.configService.get<number>("FILE_MAX_SIZE_BYTES") ||
-      50 * 1024 * 1024; // 50MB default
+      this.configService.get<number>("FILE_MAX_SIZE_BYTES") || 50 * 1024 * 1024; // 50MB default
 
     this.blockedExtensions = [
       "exe",
@@ -108,6 +107,7 @@ export class FileValidationService {
         [
           "audio/mpeg",
           "audio/wav",
+          "audio/x-wav",
           "audio/ogg",
           "audio/webm",
           "audio/aac",
@@ -290,17 +290,14 @@ export class FileValidationService {
       buffer[2] === 0x46 &&
       buffer[3] === 0x46
     ) {
-      // RIFF container - check for WEBP
-      if (
-        buffer.length > 12 &&
-        buffer[8] === 0x57 &&
-        buffer[9] === 0x45 &&
-        buffer[10] === 0x42 &&
-        buffer[11] === 0x50
-      ) {
-        return "image/webp";
+      // RIFF container - distinguish WEBP, WAVE, and AVI accurately
+      if (buffer.length >= 12) {
+        const format = buffer.toString("ascii", 8, 12);
+        if (format === "WEBP") return "image/webp";
+        if (format === "WAVE") return "audio/wav";
+        if (format === "AVI ") return "video/x-msvideo";
       }
-      return "video/webm"; // Could be audio/webm too, but close enough
+      return null;
     }
     if (buffer[0] === 0x25 && buffer[1] === 0x50 && buffer[2] === 0x44) {
       return "application/pdf";
@@ -308,11 +305,7 @@ export class FileValidationService {
     if (buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03) {
       return "application/zip";
     }
-    if (
-      buffer[0] === 0x1f &&
-      buffer[1] === 0x8b &&
-      buffer[2] === 0x08
-    ) {
+    if (buffer[0] === 0x1f && buffer[1] === 0x8b && buffer[2] === 0x08) {
       return "application/gzip";
     }
 
@@ -331,9 +324,18 @@ export class FileValidationService {
   }
 
   private isMimeCompatible(declared: string, detected: string): boolean {
-    // Allow some flexibility (e.g., image/jpg vs image/jpeg)
-    if (declared === "image/jpg" && detected === "image/jpeg") return true;
-    if (declared === "image/jpeg" && detected === "image/jpg") return true;
-    return declared === detected;
+    const normalizedDeclared = declared.trim().toLowerCase();
+    const normalizedDetected = detected.trim().toLowerCase();
+    // Allow some flexibility (e.g., image/jpg vs image/jpeg, audio/x-wav vs audio/wav)
+    const equivalent =
+      (normalizedDeclared === "image/jpg" &&
+        normalizedDetected === "image/jpeg") ||
+      (normalizedDeclared === "image/jpeg" &&
+        normalizedDetected === "image/jpg") ||
+      (normalizedDeclared === "audio/x-wav" &&
+        normalizedDetected === "audio/wav") ||
+      (normalizedDeclared === "audio/wav" &&
+        normalizedDetected === "audio/x-wav");
+    return equivalent || normalizedDeclared === normalizedDetected;
   }
 }

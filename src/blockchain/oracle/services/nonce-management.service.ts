@@ -1,11 +1,13 @@
 import {
   Injectable,
   Logger,
+  OnModuleInit,
 } from "@nestjs/common";
 import { InjectRepository } from "@typeorm/nestjs";
 import { Repository, LessThan } from "typeorm";
 import { SubmissionNonce } from "../entities/submission-nonce.entity";
 import { getAddress, keccakAddress, keccakHash, toUtf8Bytes } from "ethers";
+import Redis from "ioredis";
 
 /**
  * Canonical serialization layer for signed, hashed, or replay-protected payloads.
@@ -137,17 +139,135 @@ export function canonicalHash(
  * Each address has a monotonically increasing nonce
  */
 @Injectable()
-export class NonceManagementService {
+export class NonceManagementService implements OnModuleInit {
   private readonly logger = new Logger(NonceManagementService.name);
 
-  // In-memory cache for nonces to reduce database queries
+  // In-memory cache for nonces to reduce database queries.
+  // Used only as a fallback when Redis is unavailable (non-production).
   private nonceCache = new Map<string, { nonce: bigint; lastFetch: number }>();
   private readonly CACHE_TTL = 60000; // 1 minute cache TTL
+  private readonly CACHE_PREFIX = "nonce:cache:";
+
+  private redis: Redis | null = null;
+  private redisAvailable = false;
 
   constructor(
     @InjectRepository(SubmissionNonce)
     private nonceRepository: Repository<SubmissionNonce>,
-  ) {}
+  ) {
+    const redisUrl = process.env.REDIS_URL;
+    if (redisUrl) {
+      try {
+        this.redis = new Redis(redisUrl, {
+          lazyConnect: true,
+          maxRetriesPerRequest: 1,
+          enableOfflineQueue: false,
+        });
+        this.redis.on("error", (err) => {
+          this.logger.warn(`Redis error in NonceManagementService: ${err.message}`);
+        });
+      } catch (err) {
+        this.logger.warn(
+          `Failed to initialise Redis client for NonceManagementService: ${(err as Error).message}`,
+        );
+        this.redis = null;
+      }
+    }
+  }
+
+  async onModuleInit(): Promise<void> {
+    const isProduction = process.env.NODE_ENV === "production";
+
+    if (this.redis) {
+      try {
+        await this.redis.connect();
+        await this.redis.ping();
+        this.redisAvailable = true;
+        this.logger.log("NonceManagementService using Redis-backed nonce cache");
+        return;
+      } catch (err) {
+        this.redisAvailable = false;
+        this.logger.warn(
+          `Redis unavailable for NonceManagementService: ${(err as Error).message}`,
+        );
+      }
+    }
+
+    if (isProduction) {
+      this.logger.warn(
+        "NonceManagementService is falling back to process-local in-memory nonce cache in production. " +
+          "This breaks horizontal scaling; configure REDIS_URL to share cache state across instances.",
+      );
+    } else {
+      this.logger.log(
+        "NonceManagementService using in-memory nonce cache (non-production)",
+      );
+    }
+  }
+
+  private cacheKey(address: string): string {
+    return `${this.CACHE_PREFIX}${address.toLowerCase()}`;
+  }
+
+  private async readCache(
+    address: string,
+  ): Promise<{ nonce: bigint; lastFetch: number } | null> {
+    const key = address.toLowerCase();
+    if (this.redisAvailable && this.redis) {
+      try {
+        const raw = await this.redis.get(this.cacheKey(key));
+        if (!raw) {
+          return null;
+        }
+        const parsed = JSON.parse(raw) as { nonce: string; lastFetch: number };
+        return { nonce: BigInt(parsed.nonce), lastFetch: parsed.lastFetch };
+      } catch (err) {
+        this.logger.warn(
+          `Redis read failed for nonce cache (${key}): ${(err as Error).message}`,
+        );
+        return null;
+      }
+    }
+    return this.nonceCache.get(key) ?? null;
+  }
+
+  private async writeCache(
+    address: string,
+    nonce: bigint,
+    lastFetch: number,
+  ): Promise<void> {
+    const key = address.toLowerCase();
+    if (this.redisAvailable && this.redis) {
+      try {
+        await this.redis.set(
+          this.cacheKey(key),
+          JSON.stringify({ nonce: nonce.toString(), lastFetch }),
+          "PX",
+          this.CACHE_TTL,
+        );
+        return;
+      } catch (err) {
+        this.logger.warn(
+          `Redis write failed for nonce cache (${key}): ${(err as Error).message}`,
+        );
+      }
+    }
+    this.nonceCache.set(key, { nonce, lastFetch });
+  }
+
+  private async deleteCache(address: string): Promise<void> {
+    const key = address.toLowerCase();
+    if (this.redisAvailable && this.redis) {
+      try {
+        await this.redis.del(this.cacheKey(key));
+      } catch (err) {
+        this.logger.warn(
+          `Redis delete failed for nonce cache (${key}): ${(err as Error).message}`,
+        );
+      }
+    }
+    this.nonceCache.delete(key);
+  }
 
   /**
    * Get the current nonce for an address
@@ -157,7 +277,7 @@ export class NonceManagementService {
     const checksumAddress = getAddress(address);
 
     // Check cache first
-    const cached = this.nonceCache.get(checksumAddress.toLowerCase());
+    const cached = await this.readCache(checksumAddress);
     if (cached && Date.now() - cached.lastFetch < this.CACHE_TTL) {
       this.logger.debug(
         `Returning cached nonce ${cached.nonce} for ${checksumAddress}`,
@@ -181,10 +301,11 @@ export class NonceManagementService {
     }
 
     // Update cache
-    this.nonceCache.set(checksumAddress.toLowerCase(), {
-      nonce: BigInt(nonceEntity.nonce),
-      lastFetch: Date.now(),
-    });
+    await this.writeCache(
+      checksumAddress,
+      BigInt(nonceEntity.nonce),
+      Date.now(),
+    );
 
     return nonceEntity.nonce;
   }
@@ -230,7 +351,7 @@ export class NonceManagementService {
     );
 
     // Invalidate cache
-    this.nonceCache.delete(checksumAddress.toLowerCase());
+    await this.deleteCache(checksumAddress);
 
     this.logger.log(
       `Incremented nonce for ${checksumAddress}: ${result} -> ${BigInt(result) + BigInt(1)}`,
@@ -281,7 +402,7 @@ export class NonceManagementService {
     await this.nonceRepository.save(nonceEntity);
 
     // Invalidate cache
-    this.nonceCache.delete(checksumAddress.toLowerCase());
+    await this.deleteCache(checksumAddress);
 
     this.logger.warn(`Manually set nonce for ${checksumAddress} to ${nonce}`);
   }
@@ -337,6 +458,21 @@ export class NonceManagementService {
 
     if (cleared > 0) {
       this.logger.debug(`Cleared ${cleared} stale cache entries`);
+    }
+  }
+
+  /**
+   * Close the Redis connection on shutdown.
+   */
+  async onModuleDestroy(): Promise<void> {
+    if (this.redis) {
+      try {
+        await this.redis.quit();
+      } catch {
+        this.redis.disconnect();
+      }
+      this.redis = null;
+      this.redisAvailable = false;
     }
   }
 

@@ -1,5 +1,5 @@
 import { ConflictException } from "@nestjs/common";
-import { Queue } from "bull";
+import { Queue } from "bullmq";
 import { Repository } from "typeorm";
 import { WebhookEvent } from "../entities/webhook-event.entity";
 import { WebhookSubscriptionService } from "./webhook-subscription.service";

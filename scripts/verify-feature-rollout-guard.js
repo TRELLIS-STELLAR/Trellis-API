@@ -108,10 +108,16 @@ class FeatureRolloutVerification {
       err.statusCode = 404;
       throw err;
     }
+    // Idempotent: repeated disablement preserves the original reason/actor
+    // so incident forensics are not overwritten by duplicate calls.
+    if (feature.emergencyDisabled) {
+      return false;
+    }
     feature.emergencyDisabled = true;
     feature.enabled = false;
     feature.emergencyReason = reason;
     feature.emergencyDisabledBy = actor;
+    return true;
   }
 
   emergencyDisableAuthorized(key, reason, actor) {
@@ -131,10 +137,17 @@ class FeatureRolloutVerification {
       err.statusCode = 404;
       throw err;
     }
+    const roles = (actor?.roles ?? []).map((r) => String(r).toUpperCase());
+    if (!roles.includes("ADMIN") && !roles.includes("MAINTAINER")) {
+      const err = new Error("Insufficient privileges: lifting emergency disablement requires ADMIN or MAINTAINER role");
+      err.statusCode = 403;
+      throw err;
+    }
     feature.emergencyDisabled = false;
     feature.enabled = true;
     feature.rolloutPercentage = Math.min(100, Math.max(0, canaryPercentage));
     feature.emergencyReason = undefined;
+    feature.emergencyDisabledBy = undefined;
     this.consecutiveErrors.set(key, 0);
   }
 }
@@ -204,8 +217,36 @@ async function run() {
   assert.strictEqual(postCircuitBreak.reason, "emergency_disabled");
   console.log("  ✅ PASS: Failure path and circuit breaking verified.\n");
 
-  // Test 3: Authorization Path
-  console.log("Test 3: Authorization path enforces ADMIN or MAINTAINER role for emergency disable");
+  // Test 3: Retry Path (tolerance before circuit breaking + idempotent disablement)
+  console.log("Test 3: Retry path tolerates transient errors and emergency disablement is idempotent");
+  guard.registerFeature({
+    key: "retry-feature",
+    description: "Retry tolerant feature",
+    enabled: true,
+    rolloutPercentage: 100,
+  });
+  // Two failures stay below the threshold; a success resets the counter.
+  assert.strictEqual(guard.recordExecutionFailure("retry-feature", 3), false);
+  assert.strictEqual(guard.recordExecutionFailure("retry-feature", 3), false);
+  assert.strictEqual(guard.isEnabled("retry-feature", { userId: "u1" }).enabled, true);
+  guard.consecutiveErrors.set("retry-feature", 0); // simulated successful retry
+  assert.strictEqual(guard.recordExecutionFailure("retry-feature", 3), false);
+  assert.strictEqual(guard.recordExecutionFailure("retry-feature", 3), false);
+  assert.strictEqual(guard.recordExecutionFailure("retry-feature", 3), true); // circuit breaks
+  assert.strictEqual(guard.isEnabled("retry-feature", { userId: "u1" }).reason, "emergency_disabled");
+
+  // Idempotent emergencyDisable: second call is a no-op and preserves original metadata.
+  const firstDisable = guard.emergencyDisable("retry-feature", "Original reason", "admin-1");
+  const secondDisable = guard.emergencyDisable("retry-feature", "Duplicate reason", "admin-2");
+  assert.strictEqual(firstDisable, false); // already disabled by circuit breaker
+  assert.strictEqual(secondDisable, false);
+  const retryFeature = guard.features.get("retry-feature");
+  assert.strictEqual(retryFeature.emergencyReason, "Automated circuit breaker: 3 consecutive errors");
+  assert.strictEqual(retryFeature.emergencyDisabledBy, "SYSTEM_GUARDRAIL");
+  console.log("  ✅ PASS: Retry path and idempotent disablement verified.\n");
+
+  // Test 4: Authorization Path
+  console.log("Test 4: Authorization path enforces ADMIN or MAINTAINER role for emergency disable");
   guard.registerFeature({
     key: "auth-protected-flag",
     description: "Protected flag",
@@ -227,17 +268,41 @@ async function run() {
     roles: ["ADMIN"],
   });
   assert.strictEqual(guard.isEnabled("auth-protected-flag").reason, "emergency_disabled");
+
+  // Lifting emergency disablement also requires ADMIN or MAINTAINER.
+  assert.throws(
+    () =>
+      guard.liftEmergencyDisable("auth-protected-flag", { id: "user-1", roles: ["USER"] }, 10),
+    /requires ADMIN or MAINTAINER role/,
+  );
   console.log("  ✅ PASS: Authorization path verified.\n");
 
-  // Test 4: Recovery & Canary Rollback
-  console.log("Test 4: Recovery path lifts emergency disablement into controlled canary");
-  guard.liftEmergencyDisable("auth-protected-flag", "admin-1", 10);
+  // Test 5: Recovery & Canary Rollback
+  console.log("Test 5: Recovery path lifts emergency disablement into controlled canary");
+  guard.liftEmergencyDisable("auth-protected-flag", { id: "admin-1", roles: ["ADMIN"] }, 10);
   const recovered = guard.features.get("auth-protected-flag");
   assert.strictEqual(recovered.emergencyDisabled, false);
   assert.strictEqual(recovered.enabled, true);
   assert.strictEqual(recovered.rolloutPercentage, 10);
-  console.log("  ✅ PASS: Recovery path verified.\n");
+  assert.strictEqual(recovered.emergencyReason, undefined);
+  assert.strictEqual(guard.consecutiveErrors.get("auth-protected-flag"), 0);
 
+  // Rollback verification retries: after lifting, the error counter is reset so
+  // the feature tolerates transient failures again before re-breaking.
+  assert.strictEqual(guard.recordExecutionFailure("auth-protected-flag", 3), false);
+  assert.strictEqual(guard.recordExecutionFailure("auth-protected-flag", 3), false);
+  assert.strictEqual(guard.isEnabled("auth-protected-flag", { userId: "u1" }).enabled, true);
+  assert.strictEqual(guard.recordExecutionFailure("auth-protected-flag", 3), true);
+  assert.strictEqual(guard.isEnabled("auth-protected-flag", { userId: "u1" }).reason, "emergency_disabled");
+  console.log("  ✅ PASS: Recovery path and rollback retry verification passed.\n");
+
+  console.log("===================================================================");
+  console.log("Edge cases & rollback behavior summary:");
+  console.log("  - Unregistered features fail fast with 404; invalid percentages fail with 400.");
+  console.log("  - Circuit breaker trips after N consecutive errors; transient errors are tolerated.");
+  console.log("  - emergencyDisable is idempotent and preserves original reason/actor metadata.");
+  console.log("  - Flag mutations and lifting disablement require ADMIN or MAINTAINER (403 otherwise).");
+  console.log("  - Rollback lifts disablement into a bounded canary and resets the error counter.");
   console.log("===================================================================");
   console.log("🎉 All Feature Rollout Guard Checks Passed!");
   console.log("===================================================================");

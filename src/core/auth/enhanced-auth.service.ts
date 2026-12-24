@@ -12,10 +12,10 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { EventEmitter2 } from "@nestjs/event-emitter";
 import { Repository } from "typeorm";
 import * as bcrypt from "bcrypt";
-import { randomBytes, createHash, timingSafeEqual } from "crypto";
+import { randomBytes, createHash, timingSafeEqual, randomUUID } from "crypto";
 import { JwtService } from "@nestjs/jwt";
 import { v4 as uuidv4 } from "uuid";
-import * as speakeasy from "speakeasy";
+import { generateSecret, generateURI, verify as verifyTotp } from "otplib";
 import * as qrcode from "qrcode";
 import { EmailService } from "./email.service";
 import { User } from "src/core/user/entities/user.entity";
@@ -38,6 +38,11 @@ import {
   REFERRAL_REGISTERED_EVENT,
   ReferralRegisteredEvent,
 } from "src/growth/referral/referral-registered.event";
+import {
+  SECURITY_SESSION_EVENT,
+  SecurityEventType,
+  SecuritySessionEvent,
+} from "./security-session-invalidation/security-event-session-invalidation";
 
 @Injectable()
 export class EnhancedAuthService {
@@ -281,17 +286,15 @@ export class EnhancedAuthService {
     }
 
     // Generate TOTP secret
-    const secret = speakeasy.generateSecret({
-      name: `trellis (${user.email})`,
+    const secret = generateSecret();
+    const otpauthUrl = generateURI({
+      label: `trellis (${user.email})`,
       issuer: "trellis",
+      secret,
     });
 
-    if (!secret.otpauth_url) {
-      throw new BadRequestException("Failed to generate TOTP provisioning URI");
-    }
-
     // Generate QR code
-    const qrCodeUrl: string = await qrcode.toDataURL(secret.otpauth_url);
+    const qrCodeUrl: string = await qrcode.toDataURL(otpauthUrl);
 
     // Generate backup codes — only the hashes are persisted; the plaintext set
     // is returned to the user exactly once and can never be recovered after.
@@ -305,7 +308,7 @@ export class EnhancedAuthService {
       userId,
       type: TwoFactorType.TOTP,
       status: TwoFactorStatus.PENDING,
-      secret: secret.base32,
+      secret,
       backupCodes: JSON.stringify(hashed),
       isEnabled: false,
       failedAttempts: 0,
@@ -315,7 +318,7 @@ export class EnhancedAuthService {
     await this.twoFactorRepository.save(twoFactor);
 
     return {
-      secret: secret.base32,
+      secret,
       qrCodeUrl,
       backupCodes: plaintext,
     };
@@ -334,12 +337,12 @@ export class EnhancedAuthService {
     });
     if (!twoFactor || !twoFactor.secret) return false;
 
-    return speakeasy.totp.verify({
+    const result = await verifyTotp({
       secret: twoFactor.secret,
-      encoding: "base32",
       token,
-      window,
+      epochTolerance: window * 30,
     });
+    return result.valid;
   }
 
   async verifyTwoFactorSetup(
@@ -355,12 +358,12 @@ export class EnhancedAuthService {
     }
 
     // Verify TOTP code with clock skew tolerance window
-    const verified = speakeasy.totp.verify({
+    const result = await verifyTotp({
       secret: twoFactor.secret,
-      encoding: "base32",
       token: code,
-      window: this.clockSkewWindow,
+      epochTolerance: this.clockSkewWindow * 30,
     });
+    const verified = result.valid;
 
     if (verified) {
       await this.twoFactorRepository.update(twoFactor.id, {
@@ -448,12 +451,12 @@ export class EnhancedAuthService {
         throw new UnauthorizedException("TOTP token has already been used");
       }
 
-      verified = speakeasy.totp.verify({
+      const result = await verifyTotp({
         secret: twoFactor.secret,
-        encoding: "base32",
         token: verifyDto.code.trim(),
-        window: this.clockSkewWindow,
+        epochTolerance: this.clockSkewWindow * 30,
       });
+      verified = result.valid;
 
       if (verified) {
         this.usedTotpTokens.set(replayKey, Date.now() + 60 * 1000);
@@ -488,6 +491,16 @@ export class EnhancedAuthService {
       }
 
       await this.twoFactorRepository.save(twoFactor);
+      if (twoFactor.lockedUntil && twoFactor.lockedUntil.getTime() > Date.now()) {
+        // A lockout is a security event: stop refresh tokens and tracked
+        // sessions before the caller sees the error.
+        await this.revokeAllRefreshTokens(userId);
+        await this.emitSecurityEvent(
+          "ACCOUNT_LOCKED",
+          userId,
+          "too many failed 2FA attempts",
+        );
+      }
       throw new UnauthorizedException(lockedMessage);
     }
 
@@ -600,7 +613,43 @@ export class EnhancedAuthService {
       await this.notify2faChange(user.email, "disabled");
     }
 
+    // Disabling a second factor is a security event: revoke refresh tokens and
+    // all tracked sessions so a stolen session cannot outlive the change.
+    await this.revokeAllRefreshTokens(userId);
+    await this.emitSecurityEvent(
+      "MFA_DISABLED",
+      userId,
+      "two-factor authentication disabled",
+    );
+
     return { success: true };
+  }
+
+  /**
+   * Publish a security event for session invalidation. Best effort: a failing
+   * listener must not undo or block the security action that already happened.
+   */
+  private async emitSecurityEvent(
+    eventType: SecurityEventType,
+    userId: string,
+    reason: string,
+  ): Promise<void> {
+    const event: SecuritySessionEvent = {
+      eventId: randomUUID(),
+      userId,
+      eventType,
+      occurredAt: new Date().toISOString(),
+      reason,
+    };
+    try {
+      await this.eventEmitter.emitAsync(SECURITY_SESSION_EVENT, event);
+    } catch (error) {
+      this.logger.warn(
+        `Failed to emit security event ${eventType} for user ${userId}: ${
+          (error as Error)?.message ?? error
+        }`,
+      );
+    }
   }
 
   private async generateTokens(

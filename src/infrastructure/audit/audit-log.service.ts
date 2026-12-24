@@ -257,9 +257,23 @@ export class AuditLogService {
     const eligibleRecords = candidates.filter((record) => !this.isProtected(record));
     let verification: DeletionVerificationResult | undefined;
     if (eligibleRecords.length) {
-      await this.repo.remove(eligibleRecords);
       const eligibleIds = eligibleRecords.map((r) => r.id);
-      verification = await this.verifyDeletion(eligibleIds);
+      await this.repo.remove(eligibleRecords);
+      // Verification reads the same store after the delete. Retry transient
+      // read failures so a deleted batch is not reported as unverified only
+      // because the follow-up SELECT timed out.
+      verification = await this.verifyDeletionWithRetry(eligibleIds);
+      if (verification.remainingIds.length > 0) {
+        // The store accepted the delete but kept the rows. Retry the delete
+        // once for just the remaining rows, then verify again. Unverified IDs
+        // stay in the report so the caller can alert and re-run.
+        const remainingSet = new Set(verification.remainingIds);
+        const stillEligible = eligibleRecords.filter((r) =>
+          remainingSet.has(r.id),
+        );
+        await this.repo.remove(stillEligible);
+        verification = await this.verifyDeletionWithRetry(eligibleIds);
+      }
     }
     return this.createRetentionReport(cutoff, candidates, eligibleRecords, protectedRecords, verification);
   }

@@ -51,8 +51,8 @@ Trellis API relies on asynchronous messaging and domain events to coordinate dec
 | ------------------------------------------ | ----------------------- | ------------- | -------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------- | -------------------------------------------- |
 | `auth.user.authenticated`                  | `auth-service`          | Event Emitter | `1.0.0`        | `observability-service`, `notifications-service` | `userId`, `authMethod`, `ipAddress`, `sessionId`, `authenticatedAt`                          | `drop-with-alert` / `queue-offline`          |
 | `auth.security.lockout`                    | `auth-service`          | Event Emitter | `1.0.0`        | `notifications-service`, `observability-service` | `userId`, `lockoutReason`, `lockoutDurationMinutes`, `triggeredByIp`, `lockedAt`             | `queue-offline` / `drop-with-alert`          |
-| `portfolio.rebalance.requested`            | `portfolio-service`     | Bull Queue    | `1.0.0`        | `defi-adapter-service`, `observability-service`  | `portfolioId`, `userId`, `targetAllocations`, `currentDriftBps`, `requestId`, `requestedAt`  | `compensate-transaction` / `drop-with-alert` |
 | `portfolio.critical_drawdown.detected`     | `portfolio-service`     | Event Emitter | `1.0.0`        | `notifications-service`, `defi-adapter-service`  | `portfolioId`, `userId`, `drawdownPct`, `previousValueUsd`, `currentValueUsd`, `detectedAt`  | `queue-offline` / `degrade-gracefully`       |
+| `portfolio.rebalance.requested`            | `portfolio-service`     | BullMQ Queue  | `1.0.0`        | `defi-adapter-service`, `observability-service`  | `portfolioId`, `userId`, `targetAllocations`, `currentDriftBps`, `requestId`, `requestedAt`  | `compensate-transaction` / `drop-with-alert` |
 | `defi.adapter.circuit_breaker_tripped`     | `defi-adapter-service`  | Event Emitter | `1.0.0`        | `portfolio-service`, `observability-service`     | `protocol`, `reason`, `affectedPools`, `trippedAt`, `incidentId`                             | `degrade-gracefully` / `drop-with-alert`     |
 | `defi.liquidity.supplied`                  | `defi-adapter-service`  | Event Emitter | `1.0.0`        | `portfolio-service`, `observability-service`     | `protocol`, `asset`, `amount`, `sharesReceived`, `txHash`, `userId`, `completedAt`           | `compensate-transaction` / `drop-with-alert` |
 | `notifications.dispatch.failed`            | `notifications-service` | Event Emitter | `1.0.0`        | `observability-service`                          | `notificationId`, `userId`, `channel`, `failureReason`, `failedAt`                           | `drop-with-alert`                            |
@@ -84,7 +84,7 @@ Every consumer specifies explicit failure handling policies:
    - **Exponential Backoff**: Jittered exponential retries (e.g., 500ms initial interval, up to 10s max, 3-5 retries) prevent thundering herd problems during downstream outages.
    - **Fixed Retries**: Applied to non-critical telemetry consumers.
 2. **Dead-Letter Queues (DLQ)**:
-   - Any message exhausting its maximum retries is routed to a designated Redis/Bull dead-letter queue (e.g. `dlq.portfolio.rebalance_execution`).
+   - Any message exhausting its maximum retries is routed to a designated Redis/BullMQ dead-letter queue (e.g. `dlq.portfolio.rebalance_execution`).
    - DLQ alerts trigger high-priority alerts in PagerDuty and the observability dashboard.
 3. **Circuit Breakers**:
    - Configured with failure thresholds (2 to 5 consecutive errors) and recovery timeouts (15s to 60s).

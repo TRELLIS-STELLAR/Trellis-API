@@ -22,6 +22,8 @@ before every delivery**.
 | IP-literal hosts | rejected (`https://127.0.0.1`, `https://2130706433`, `https://[::1]`) |
 | Internal names | rejected (`localhost`, `*.local`, `*.internal`, `*.lan`, `*.corp`, single-label names, cloud metadata hosts) |
 | Resolved addresses | every DNS answer must be public (no loopback, RFC 1918, link-local / `169.254.169.254`, CGNAT, multicast, IPv4-mapped IPv6 of those) |
+| Characters | ASCII control characters (`\x00`–`\x1f`, `\x7f`), backslashes (`\`), and IPv6 zone identifiers (`%`) are rejected before URL parsing |
+| Unknown schemes | custom schemes without a known default port must specify an allowed explicit port; otherwise fail closed (`DESTINATION_PORT_NOT_ALLOWED`) |
 
 | Variable | Example |
 | --- | --- |
@@ -50,10 +52,23 @@ Violation codes: `DESTINATION_INVALID`, `DESTINATION_TOO_LONG`,
 
 `FileValidationService` now also runs `checkFileTypeAllowList()`. A file is
 accepted only when its **extension**, **declared MIME type** and **content**
-(magic-byte signature, or valid UTF-8 without NUL bytes for text types) agree on
-one entry of `FILE_TYPE_ALLOW_LIST`. Names that hide an executable or active
-extension (`invoice.exe.pdf`, `x.html.png`) and names with control or path
-characters are rejected.
+(magic-byte signature, or valid UTF-8 without control bytes for text types)
+agree on one entry of `FILE_TYPE_ALLOW_LIST`. Names that hide an executable or
+active extension (`invoice.exe.pdf`, `x.html.png`, including whitespace-padded
+segments such as `invoice.exe .pdf`), names containing control/DEL bytes, and
+names containing Unicode BiDi override/isolate characters are rejected.
+Executable/active hidden extensions cover script, markup, and installer
+formats (`xml`, `svgz`, `xsl`, `xslt`, `ps2`, `lnk`, `chm`, `swf`, …).
+
+For text types, non-whitespace C0 control bytes and DEL are rejected, and a
+payload whose leading content is active HTML/SVG/XML markup (`<!doctype html`,
+`<html`, `<svg`, `<?xml`) is rejected even when uploaded as `text/plain` or
+`text/csv`.
+
+`FileValidationService` magic-byte detection distinguishes RIFF containers
+accurately (`WEBP` → `image/webp`, `WAVE` → `audio/wav`, `AVI ` →
+`video/x-msvideo`) instead of misclassifying non-WEBP RIFF files as
+`video/webm`.
 
 No longer accepted, because they carry active content: **SVG**
 (`image/svg+xml`, script), **HTML**, **XML** (`application/xml`, external
@@ -96,3 +111,18 @@ content check.
   that were validated.
 * **Split-horizon DNS** (a public name resolving to an internal IP inside the
   VPC) is blocked. That is the attack this rule exists to stop.
+* **Header/URL smuggling attempts** (`\t`, `\r\n`, backslashes, embedded
+  credentials, zone identifiers): rejected with `DESTINATION_INVALID` before
+  parsing so WHATWG URL normalization cannot silently strip or reinterpret them.
+* **Legitimate `audio/x-wav` uploads**: content detection reports `audio/wav`,
+  and both `audio/wav` and `audio/x-wav` are accepted in `allowedMimeTypes`
+  and treated as compatible MIME spellings. Unknown RIFF containers now fail
+  content verification instead of being mislabelled as WebM.
+
+## Automated verification
+
+```bash
+npx jest src/common/validators/allow-list/allow-list.spec.ts \
+  src/infrastructure/file-upload/services/file-validation.service.spec.ts --runInBand
+node scripts/verify-allow-list-validation.js
+```

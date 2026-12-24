@@ -20,7 +20,8 @@ export type LogLevel =
   | "warn"
   | "info"
   | "debug"
-  | "verbose";
+  | "verbose"
+  | "trace";
 
 export interface LoggerModuleOptions {
   /** Service identifier injected into every log line. Default: "trellis-api" */
@@ -61,6 +62,7 @@ export const LOG_LEVELS: Record<LogLevel, number> = {
   info: 3,
   debug: 4,
   verbose: 5,
+  trace: 6,
 };
 
 export const LOG_LEVEL_COLORS: Record<LogLevel, string> = {
@@ -70,6 +72,7 @@ export const LOG_LEVEL_COLORS: Record<LogLevel, string> = {
   info: "green",
   debug: "cyan",
   verbose: "white",
+  trace: "white",
 };
 
 // ---------------------------------------------------------------------------
@@ -194,13 +197,24 @@ export function createWinstonLogger(
 ): winston.Logger {
   const {
     serviceName = process.env.SERVICE_NAME ?? "trellis-api",
-    level = (process.env.LOG_LEVEL as LogLevel | undefined) ?? "info",
     disableColors = false,
     logFileDir = process.env.LOG_FILE_DIR,
     extraTransports = [],
   } = opts;
 
   const isDevelopment = process.env.NODE_ENV === "development";
+  const configuredLevel = opts.level ?? (process.env.LOG_LEVEL || "info");
+  const silent =
+    configuredLevel === "silent" ||
+    (process.env.NODE_ENV === "test" && !process.env.LOG_LEVEL);
+  if (
+    !silent &&
+    !Object.prototype.hasOwnProperty.call(LOG_LEVELS, configuredLevel)
+  ) {
+    throw new Error(`Unsupported LOG_LEVEL: ${configuredLevel}`);
+  }
+  const level: LogLevel =
+    configuredLevel === "silent" ? "fatal" : (configuredLevel as LogLevel);
 
   // Add custom levels to the winston singleton so the `fatal` level works
   winston.addColors(LOG_LEVEL_COLORS);
@@ -220,7 +234,7 @@ export function createWinstonLogger(
     transports,
     exitOnError: false,
     // Silence the logger entirely in test unless LOG_LEVEL is explicitly set
-    silent: process.env.NODE_ENV === "test" && !process.env.LOG_LEVEL,
+    silent,
     defaultMeta: {
       service: serviceName,
       environment: process.env.NODE_ENV ?? "development",

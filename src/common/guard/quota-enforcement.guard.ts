@@ -1,8 +1,6 @@
 /**
- * QuotaEnforcementGuard — enforces per-user budget quotas on expensive operations.
- *
- * Applied per-route via @EnforceQuota().  Reads the actor identity from the
- * authenticated request (userId → walletAddress → IP, in that order).
+ * Enforces monthly tenant/API-key quotas globally and resource budgets on
+ * routes annotated with @EnforceQuota().
  *
  * Hard mode (default): returns 429 with a remediation message when quota is exceeded.
  * Soft mode (@EnforceQuota({ ..., soft: true })): logs a warning and allows the request.
@@ -24,20 +22,32 @@ import {
   QuotaEnforceOptions,
 } from "../decorators/quota.decorator";
 import { QuotaBudgetService } from "../quota/quota-budget.service";
+import { normalizeMonthlyQuotaTier } from "../../config/quota.config";
+import type { MonthlyQuotaTier } from "../../config/quota.config";
 
-export const TIER_MONTHLY_LIMITS = {
-  free: 10_000,
-  pro: 1_000_000,
-  enterprise: Number.POSITIVE_INFINITY,
-} as const;
+export type QuotaTier = MonthlyQuotaTier;
 
-export type QuotaTier = keyof typeof TIER_MONTHLY_LIMITS;
-
-export interface QuotaCounter {
-  increment(key: string, ttlSeconds: number): Promise<number>;
+interface QuotaRequest {
+  apiKey?: string;
+  headers?: Record<string, unknown>;
+  ip?: string;
+  tenant?: { id?: string | number; tier?: string };
+  user?: {
+    address?: string;
+    apiKey?: string;
+    id?: string | number;
+    plan?: { tier?: string };
+    sub?: string | number;
+    tenant?: { id?: string | number; tier?: string };
+    tenantId?: string | number;
+    tier?: string;
+  };
 }
 
-export const QUOTA_COUNTER_TOKEN = Symbol.for("QUOTA_COUNTER");
+interface QuotaResponse {
+  header?: (name: string, value: string | number) => unknown;
+  setHeader?: (name: string, value: string | number) => unknown;
+}
 
 @Injectable()
 export class QuotaEnforcementGuard implements CanActivate {
@@ -46,8 +56,6 @@ export class QuotaEnforcementGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly budget: QuotaBudgetService,
-    @Optional()
-    private readonly counter?: QuotaCounter,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -56,18 +64,34 @@ export class QuotaEnforcementGuard implements CanActivate {
       [context.getHandler(), context.getClass()],
     );
 
-    // No quota annotation on this route → allow
+    const request = context.switchToHttp().getRequest<QuotaRequest>();
+    const response = context.switchToHttp().getResponse<QuotaResponse>();
+    if (options?.enforceMonthly !== false) {
+      const monthlyActor = this.resolveMonthlyActor(request);
+      if (monthlyActor) {
+        await this.consumeMonthlyQuota(
+          monthlyActor,
+          request,
+          response,
+          options?.tier,
+        );
+      }
+    }
+
     if (!options) return true;
 
-    const request = context.switchToHttp().getRequest();
     const actor = this.resolveActor(request);
     const cost = options.cost ?? 1;
 
     const result = await this.budget.consume(options.resource, actor, cost);
 
     // Always set informational headers
-    const response = context.switchToHttp().getResponse();
-    this.setHeaders(response, result.limit, result.remaining, result.resetAt);
+    this.setQuotaHeaders(
+      response,
+      result.limit,
+      result.remaining,
+      result.resetAt,
+    );
 
     if (!result.allowed) {
       if (options.soft) {
@@ -104,71 +128,45 @@ export class QuotaEnforcementGuard implements CanActivate {
     return true;
   }
 
-  /**
-   * Monthly tier-based quota enforcement.
-   *
-   * Increments the Redis key `quota:{apiKey}:{YYYY-MM}` for the current month,
-   * compares the count against the tenant plan tier limit, attaches
-   * `X-Quota-Limit` / `X-Quota-Remaining` to the response, and returns 429
-   * with `QUOTA_EXCEEDED` when the monthly quota is exhausted.
-   */
-  async enforceMonthlyQuota(context: ExecutionContext): Promise<boolean> {
-    const request = context.switchToHttp().getRequest();
-    const response = context.switchToHttp().getResponse();
+  private async consumeMonthlyQuota(
+    monthlyActor: string,
+    request: QuotaRequest,
+    response: QuotaResponse,
+    tierOverride?: QuotaTier,
+  ): Promise<void> {
+    const tier = tierOverride ?? this.resolveTier(request);
+    const usage = await this.budget.incrementMonthlyUsage(monthlyActor, tier);
+    this.setQuotaHeaders(response, usage.limit, usage.remaining, usage.resetAt);
 
-    const apiKey = this.resolveApiKey(request);
-    const tier = this.resolveTier(request);
-    const limit = TIER_MONTHLY_LIMITS[tier];
+    if (!usage.exceeded) return;
 
-    // Enterprise is unlimited — still attach informational headers.
-    if (!isFinite(limit)) {
-      this.setQuotaHYXRs(response, -1, -1, this.nextMonthReset());
-      return true;
-    }
-
-    const now = new Date();
-    const resetAt = this.nextMonthReset(now);
-    const key = `quota:${apiKey}:${this.monthKey(now)}`;
-
-    if (!this.counter) {
-      // No Redis backend configured — fail open but still expose headers.
-      this.setQuotaHYXRs(response, limit, limit, resetAt);
-      return true;
-    }
-
-    const ttlSeconds = Math.max(1, Math.ceil((resetAt.getTime() - now.getTime()) / 1000));
-    const used = await this.counter.increment(key, ttlSeconds);
-    const remaining = Math.max(0, limit - used);
-
-    this.setQuotaHYXRs(response, limit, remaining, resetAt);
-
-    if (used > limit) {
-      this.logger.warn(
-        `[quota] API key ${apiKey} (${tier}) exhausted monthly quota ` +
-          `${used}/${limit} for ${this.monthKey(now)}`,
-      );
-      throw new HttpException(
-        {
-          statusCode: HttpStatus.TOO_MANY_REQUESTS,
-          error: "Quota Exceeded",
-          code: "QUOTA_EXCEEDED",
-          message: `Monthly API call quota exceeded for ${tier} tier.`,
-          tier,
-          limit,
-          used,
-          remaining: 0,
-          resetAt: resetAt.toISOString(),
-          remediation:
-            "Upgrade your subscription plan or wait for the monthly quota to reset.",
-        },
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    return true;
+    this.logger.warn(
+      `[quota] A ${tier} tenant exhausted monthly quota ` +
+        `${usage.total}/${usage.limit}`,
+    );
+    throw new HttpException(
+      {
+        statusCode: HttpStatus.TOO_MANY_REQUESTS,
+        error: "Quota Exceeded",
+        code: "QUOTA_EXCEEDED",
+        message: `Monthly API call quota exceeded for ${tier} tier.`,
+        tier,
+        limit: usage.limit,
+        used: usage.total,
+        remaining: 0,
+        resetAt: usage.resetAt.toISOString(),
+        remediation:
+          "Upgrade your subscription plan or wait for the monthly quota to reset.",
+      },
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
   }
 
-  private resolveActor(request: any): string {
+  private resolveActor(request: QuotaRequest): string {
+    const tenantId = request.tenant?.id ?? request.user?.tenantId;
+    if (tenantId !== undefined && tenantId !== null) {
+      return `tenant:${String(tenantId)}`;
+    }
     const user = request.user;
     if (user?.id) return `user:${user.id}`;
     if (user?.sub) return `user:${user.sub}`;
@@ -178,45 +176,32 @@ export class QuotaEnforcementGuard implements CanActivate {
     return `ip:${request.ip ?? "unknown"}`;
   }
 
-  private resolveApiKey(request: any): string {
+  private resolveMonthlyActor(request: QuotaRequest): string | null {
+    const tenantId =
+      request.tenant?.id ?? request.user?.tenantId ?? request.user?.tenant?.id;
+    if (tenantId !== undefined && tenantId !== null) {
+      return `tenant:${String(tenantId)}`;
+    }
+
     const headers = request.headers ?? {};
-    const raw =
-      headers["x-api-key"] ??
-      headers["api-xey"] ??
-      request.apiKey ??
-      request.user?.apiKey ??
-      request.user?.sub ??
-      request.user?.id;
+    const raw = headers["x-api-key"] ?? request.apiKey ?? request.user?.apiKey;
     if (typeof raw === "string" && raw.length > 0) return raw;
-    return this.resolveActor(request);
+    return null;
   }
 
-  private resolveTier(request: any): QuotaTier {
+  private resolveTier(request: QuotaRequest): QuotaTier {
     const candidate =
       request.user?.plan?.tier ??
       request.user?.tier ??
       request.tenant?.tier ??
-      request.headers?.["x-plan-tier"] ??
-      request.headers?.["x-tier"];
-    const normalized = typeof candidate === "string" ? candidate.toLowerCase() : "";
-    if (normalized in TIER_MONTHLY_LIMITS) {
-      return normalized as QuotaTier;
-    }
-    return "free";
-  }
-
-  private monthKey(date: Date): string {
-    const year = date.getUTCFullYear();
-    const month = String(date.getUTCMonth() + 1).padStart(2, "0");
-    return `${year}-${month}`;
-  }
-
-  private nextMonthReset(from: Date = new Date()): Date {
-    return new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + 1, 1, 0, 0, 0, 0));
+      request.user?.tenant?.tier;
+    return normalizeMonthlyQuotaTier(
+      typeof candidate === "string" ? candidate : undefined,
+    );
   }
 
   private setQuotaHeaders(
-    response: any,
+    response: QuotaResponse,
     limit: number,
     remaining: number,
     resetAt: Date,
@@ -229,24 +214,13 @@ export class QuotaEnforcementGuard implements CanActivate {
       ["X-Quota-Reset", resetAt.toISOString()],
     ];
     for (const [name, value] of pairs) {
-      try {
-        if (typeof response?.setHeader === "function") {
-          response.setHeader(name, value);
-        } else if (typeof response?.header === "function") {
-          response.header(name, value);
-        }
-      } catch {
-        // header setting is best-effort
+      if (typeof response?.setHeader === "function") {
+        response.setHeader(name, value);
+      } else if (typeof response?.header === "function") {
+        response.header(name, value);
+      } else {
+        throw new TypeError("HTTP response does not support setting headers");
       }
     }
-  }
-
-  private setHeaders(
-    response: any,
-    limit: number,
-    remaining: number,
-    resetAt: Date,
-  ): void {
-    this.setQuotaHeaders(response, limit, remaining, resetAt);
   }
 }

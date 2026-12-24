@@ -1,7 +1,8 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, OnModuleInit } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository, In } from "typeorm";
 import { ConfigService } from "@nestjs/config";
+import Redis from "ioredis";
 import {
   SignedPayload,
   PayloadStatus,
@@ -54,7 +55,7 @@ export interface BatchSubmissionResult {
  * Handles grouping, idempotency, and safe retry with exponential backoff
  */
 @Injectable()
-export class SubmissionBatchService {
+export class SubmissionBatchService implements OnModuleInit {
   private readonly logger = new Logger(SubmissionBatchService.name);
 
   // Configuration with defaults
@@ -65,8 +66,15 @@ export class SubmissionBatchService {
   private readonly retryBackoffMultiplier: number;
   private readonly preserveOrder: boolean;
 
-  // In-memory tracking for in-flight submissions (prevents race conditions)
+  // In-memory fallback tracking for in-flight submissions (prevents race conditions
+  // within a single instance only). Used when Redis is unavailable.
   private readonly inFlightSubmissions: Map<string, boolean> = new Map();
+
+  // Shared in-flight tracking via Redis (SET NX with TTL) for horizontal scaling
+  private readonly redis: Redis | null = null;
+  private readonly inFlightKeyPrefix = "submission:inflight:";
+  private readonly inFlightTtlSeconds: number;
+  private readonly isProduction: boolean;
 
   constructor(
     private configService: ConfigService,
@@ -95,11 +103,52 @@ export class SubmissionBatchService {
     this.preserveOrder =
       this.configService.get<string>("SUBMISSION_PRESERVE_ORDER", "true") ===
       "true";
+    this.inFlightTtlSeconds = parseInt(
+      this.configService.get<string>("SUBMISSION_INFLIGHT_TTL_SECONDS", "300"),
+    );
+    this.isProduction =
+      this.configService.get<string>("NODE_ENV", "development") === "production";
+
+    const redisUrl = this.configService.get<string>("REDIS_URL");
+    if (redisUrl) {
+      this.redis = new Redis(redisUrl, {
+        lazyConnect: true,
+        maxRetriesPerRequest: 2,
+        enableOfflineQueue: false,
+      });
+      this.redis.on("error", (err) => {
+        this.logger.warn(
+          `SubmissionBatchService Redis error, falling back to in-memory in-flight tracking: ${err.message}`,
+        );
+      });
+    }
 
     this.logger.log(
       `Initialized SubmissionBatchService with batchSize=${this.batchSize}, ` +
         `maxRetries=${this.maxRetries}, preserveOrder=${this.preserveOrder}`,
     );
+  }
+
+  async onModuleInit(): Promise<void> {
+    if (this.redis) {
+      try {
+        await this.redis.connect();
+        this.logger.log("SubmissionBatchService using Redis for in-flight tracking");
+        return;
+      } catch (error: any) {
+        this.logger.warn(
+          `SubmissionBatchService failed to connect to Redis: ${error.message}`,
+        );
+      }
+    }
+
+    if (this.isProduction) {
+      this.logger.warn(
+        "SubmissionBatchService is falling back to in-memory in-flight tracking in production. " +
+          "This breaks horizontal scaling and may cause duplicate submissions across replicas. " +
+          "Configure REDIS_URL to enable shared state.",
+      );
+    }
   }
 
   /**
@@ -120,26 +169,31 @@ export class SubmissionBatchService {
     });
 
     // Filter out expired payloads and those already in-flight
-    const validPayloads = payloads.filter((p) => {
+    const validPayloads: SignedPayload[] = [];
+    for (const p of payloads) {
       const isExpired = p.expiresAt < now;
-      const isInFlight = this.isInFlight(p.id);
-
       if (isExpired) {
         this.markAsFailed(
           p.id,
           "Payload expired before batch submission",
           FailureType.PERMANENT,
         );
+        continue;
       }
 
-      return !isExpired && !isInFlight;
-    });
+      const isInFlight = await this.isInFlight(p.id);
+      if (!isInFlight) {
+        validPayloads.push(p);
+      }
+    }
 
     // Return up to batchSize payloads, preserving order if configured
     const result = validPayloads.slice(0, batchSize);
     if (this.preserveOrder) {
       // Mark payloads as in-flight to prevent concurrent processing
-      result.forEach((p) => this.markInFlight(p.id));
+      for (const p of result) {
+        await this.markInFlight(p.id);
+      }
     }
 
     return result;
@@ -182,7 +236,9 @@ export class SubmissionBatchService {
       : await this.processConcurrently(payloads, actualBatchId);
 
     // Clear in-flight status for all processed payloads
-    payloads.forEach((p) => this.clearInFlight(p.id));
+    for (const p of payloads) {
+      await this.clearInFlight(p.id);
+    }
 
     const successfulPayloads = results.filter((r) => r.success).length;
     const failedPayloads = results.filter((r) => !r.success).length;
@@ -264,7 +320,7 @@ export class SubmissionBatchService {
         const result = await this.submitPayload(payload);
 
         // Clear in-flight status on success
-        this.clearInFlight(payloadId);
+        await this.clearInFlight(payloadId);
 
         return {
           payloadId,
@@ -289,7 +345,7 @@ export class SubmissionBatchService {
             failureType,
             attempt,
           );
-          this.clearInFlight(payloadId);
+          await this.clearInFlight(payloadId);
 
           return {
             payloadId,
@@ -310,7 +366,7 @@ export class SubmissionBatchService {
     }
 
     // Should not reach here, but handle edge case
-    this.clearInFlight(payloadId);
+    await this.clearInFlight(payloadId);
     return {
       payloadId,
       success: false,
@@ -437,9 +493,21 @@ export class SubmissionBatchService {
       }),
     ]);
 
+    let inFlightPayloads: number;
+    if (this.redis) {
+      try {
+        const keys = await this.redis.keys(`${this.inFlightKeyPrefix}*`);
+        inFlightPayloads = keys.length;
+      } catch {
+        inFlightPayloads = this.inFlightSubmissions.size;
+      }
+    } else {
+      inFlightPayloads = this.inFlightSubmissions.size;
+    }
+
     return {
       pendingPayloads: pending,
-      inFlightPayloads: this.inFlightSubmissions.size,
+      inFlightPayloads,
       retryableFailures: retryable,
       permanentFailures: permanent - retryable,
       batchSize: this.batchSize,
@@ -497,7 +565,7 @@ export class SubmissionBatchService {
       }
 
       // Check in-flight status
-      if (this.isInFlight(payload.id)) {
+      if (await this.isInFlight(payload.id)) {
         this.logger.warn(
           `Payload ${payload.id} is already being processed, skipping from batch`,
         );
@@ -505,7 +573,7 @@ export class SubmissionBatchService {
       }
 
       validPayloads.push(payload);
-      this.markInFlight(payload.id);
+      await this.markInFlight(payload.id);
     }
 
     return validPayloads;
@@ -722,21 +790,66 @@ export class SubmissionBatchService {
   /**
    * Check if a payload is currently being processed
    */
-  private isInFlight(payloadId: string): boolean {
+  private async isInFlight(payloadId: string): Promise<boolean> {
+    if (this.redis) {
+      try {
+        const exists = await this.redis.exists(
+          `${this.inFlightKeyPrefix}${payloadId}`,
+        );
+        return exists === 1;
+      } catch (error: any) {
+        this.logger.warn(
+          `Redis isInFlight check failed for ${payloadId}, using in-memory fallback: ${error.message}`,
+        );
+      }
+    }
     return this.inFlightSubmissions.get(payloadId) === true;
   }
 
   /**
-   * Mark a payload as in-flight (being processed)
+   * Mark a payload as in-flight (being processed).
+   * Uses SET NX with TTL in Redis to atomically claim the payload across replicas.
    */
-  private markInFlight(payloadId: string): void {
+  private async markInFlight(payloadId: string): Promise<void> {
+    if (this.redis) {
+      try {
+        const key = `${this.inFlightKeyPrefix}${payloadId}`;
+        const acquired = await this.redis.set(
+          key,
+          "1",
+          "EX",
+          this.inFlightTtlSeconds,
+          "NX",
+        );
+        if (acquired === null) {
+          // Another replica already claimed it; mirror locally for visibility
+          this.logger.debug(
+            `Payload ${payloadId} already in-flight on another instance`,
+          );
+        }
+        return;
+      } catch (error: any) {
+        this.logger.warn(
+          `Redis markInFlight failed for ${payloadId}, using in-memory fallback: ${error.message}`,
+        );
+      }
+    }
     this.inFlightSubmissions.set(payloadId, true);
   }
 
   /**
    * Clear in-flight status for a payload
    */
-  private clearInFlight(payloadId: string): void {
+  private async clearInFlight(payloadId: string): Promise<void> {
+    if (this.redis) {
+      try {
+        await this.redis.del(`${this.inFlightKeyPrefix}${payloadId}`);
+      } catch (error: any) {
+        this.logger.warn(
+          `Redis clearInFlight failed for ${payloadId}: ${error.message}`,
+        );
+      }
+    }
     this.inFlightSubmissions.delete(payloadId);
   }
 

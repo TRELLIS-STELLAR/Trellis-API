@@ -87,7 +87,7 @@ export function extractJobContext(
 /**
  * Run `fn` inside a span named after the job, parented to the trace context
  * extracted from the job payload. Used by worker entry points that need
- * manual wiring (e.g. Bull `@Process` handlers calling through a service).
+ * manual wiring (e.g. BullMQ worker processors calling through a service).
  */
 export async function runTracedJob<T>(
   jobName: string,
@@ -116,10 +116,10 @@ export async function runTracedJob<T>(
 }
 
 /**
- * Decorator for background-worker methods (Bull `@Process` handlers,
+ * Decorator for background-worker methods (BullMQ `WorkerHost.process` handlers,
  * event-emitter listeners, cron jobs).
  *
- * The first argument is expected to carry the job payload (a Bull `Job` with
+ * The first argument is expected to carry the job payload (a BullMQ `Job` with
  * `data`, or a plain payload object). The decorator:
  *   1. extracts the W3C parent context from the payload (producer side must
  *      have enqueued with {@link withTraceContext}),
@@ -127,9 +127,11 @@ export async function runTracedJob<T>(
  *   3. executes the method inside it, recording status and ending the span.
  *
  * Usage:
- *   @Process("send-email")
- *   @TraceAsyncJob("email.send")
- *   async handleSendEmail(job: Job<EmailJobData>) { ... }
+ *   @Processor("email")
+ *   class EmailProcessor extends WorkerHost {
+ *     @TraceAsyncJob("email.send")
+ *     async process(job: Job<EmailJobData>) { ... }
+ *   }
  */
 export function TraceAsyncJob(jobName: string): MethodDecorator {
   return (
